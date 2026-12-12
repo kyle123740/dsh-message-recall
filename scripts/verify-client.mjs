@@ -190,7 +190,7 @@ reactStub.default = reactStub;
 const calls = [];
 globalThis.fetch = async (path, init) => {
 	const body = JSON.parse(init.body);
-	calls.push({ path, body });
+	calls.push({ path, body, credentials: init.credentials });
 	return { ok: true, status: 200, json: async () => ({ ok: true, value: { seq: 900 + calls.length, ...body } }) };
 };
 
@@ -334,51 +334,54 @@ const mount = (extra = {}) => seat.seat.component({
 mount();
 
 const toolsOf = (row) => row.querySelector(":scope > .dsh-mcr-tools");
+const btnsOf = (row) => toolsOf(row)?.querySelectorAll(".dsh-mcr-btn") ?? [];
 check("user row decorated", toolsOf(userRow) !== null);
 check("assistant row decorated", toolsOf(answerRow) !== null);
 check("tool row decorated", toolsOf(toolRow) !== null);
 check("turn-tail row left alone (no durable message)", toolsOf(tailRow) === null);
-check("user cluster = 撤回/删除/删除此处及之后", toolsOf(userRow)?.children.map((node) => node.textContent).join("|") === "撤回|删除|删除此处及之后", toolsOf(userRow)?.children.map((node) => node.textContent));
-check("assistant cluster has no 撤回", toolsOf(answerRow)?.children.length === 2, toolsOf(answerRow)?.children.map((node) => node.textContent));
+check("user cluster = 撤回/删除/删此后", btnsOf(userRow).map((node) => node.textContent).join("|") === "撤回|删除|删此后", btnsOf(userRow).map((node) => node.textContent));
+check("user recall with reply shows linked tooltip", btnsOf(userRow)[0].title.includes("及其 AI 回复"), btnsOf(userRow)[0].title);
+check("user recall without reply shows single tooltip", btnsOf(laterRow)[0].title === "撤回这条消息并回填到输入框", btnsOf(laterRow)[0].title);
+check("assistant cluster = 重roll/删除/删此后 with separator", btnsOf(answerRow).map((node) => node.textContent).join("|") === "重roll|删除|删此后" && toolsOf(answerRow)?.querySelectorAll(".dsh-mcr-sep").length === 1, btnsOf(answerRow).map((node) => node.textContent));
 check("row marked position:relative", userRow.style.position === "relative");
 
 console.log("== recall ==");
-toolsOf(userRow).children[0].click();
+btnsOf(userRow)[0].click();
 await flush();
-check("POST /dsh-message-recall recall seq 2", calls.at(-1)?.path === "/dsh-message-recall" && calls.at(-1).body.action === "recall" && calls.at(-1).body.seq === 2 && calls.at(-1).body.sessionId === "session-x", calls.at(-1));
+check("POST /dsh-message-recall recall seq 2", calls.at(-1)?.path === "/dsh-message-recall" && calls.at(-1).body.action === "recall" && calls.at(-1).body.seq === 2 && calls.at(-1).body.sessionId === "session-x" && calls.at(-1).credentials === "same-origin", calls.at(-1));
 check("recalled text went back to the composer", inputActions.drafts.at(-1) === "把这条撤回", inputActions.drafts);
 check("cluster unpinned after the call", toolsOf(userRow).dataset.pinned === undefined);
 
 console.log("== delete arms, then fires ==");
-const deleteButton = toolsOf(answerRow).children[0];
+const deleteButton = btnsOf(answerRow)[1];
 deleteButton.click();
 check("first click only armed (no request)", calls.at(-1).body.action === "recall", calls.at(-1));
-check("button relabelled to the confirm hint", deleteButton.textContent === "再点一次确认", deleteButton.textContent);
+check("button relabelled to the confirm hint", deleteButton.textContent === "确认删除", deleteButton.textContent);
 deleteButton.click();
 await flush();
 check("second click deleted the answer", calls.at(-1).body.action === "delete" && calls.at(-1).body.seq === 3, calls.at(-1));
 check("label restored after firing", deleteButton.textContent === "删除", deleteButton.textContent);
 
-const onward = toolsOf(answerRow).children[1];
+const onward = btnsOf(answerRow)[2];
 onward.click();
 onward.click();
 await flush();
-check("删除此处及之后 maps to deleteFrom", calls.at(-1).body.action === "deleteFrom", calls.at(-1));
+check("删此后 maps to deleteFrom", calls.at(-1).body.action === "deleteFrom", calls.at(-1));
 
 console.log("== tool row ==");
-toolsOf(toolRow).children[0].click();
-toolsOf(toolRow).children[0].click();
+btnsOf(toolRow)[1].click();
+btnsOf(toolRow)[1].click();
 await flush();
 check("tool row resolved its own seq", calls.at(-1).body.seq === 4, calls.at(-1));
 
 console.log("== error mapping ==");
 globalThis.fetch = async () => ({ ok: false, status: 423, json: async () => ({ ok: false, error: { code: "AGENT_BUSY", message: "busy" } }) });
-toolsOf(userRow).children[0].click();
+btnsOf(userRow)[0].click();
 await flush();
 check("server error code becomes localized copy", userRow.querySelector(":scope > .dsh-mcr-error")?.textContent.includes("任务正在运行"), userRow.querySelector(":scope > .dsh-mcr-error")?.textContent);
 globalThis.fetch = async (path, init) => {
 	const body = JSON.parse(init.body);
-	calls.push({ path, body });
+	calls.push({ path, body, credentials: init.credentials });
 	return { ok: true, status: 200, json: async () => ({ ok: true, value: { seq: 900 + calls.length, ...body } }) };
 };
 
@@ -557,11 +560,13 @@ check("removed list round-trips", roundTrip.length === 1 && roundTrip[0].removed
 console.log("== a locale switch relabels the clusters ==");
 activeLocale = "en-US";
 mount();
-check("user cluster now reads English", toolsOf(userRow)?.children.map((node) => node.textContent).join("|") === "Recall|Delete|Delete onward", toolsOf(userRow)?.children.map((node) => node.textContent));
+check("user cluster now reads English", btnsOf(userRow).map((node) => node.textContent).join("|") === "Recall|Delete|Trim", btnsOf(userRow).map((node) => node.textContent));
+check("English user recall with reply updates tooltip", btnsOf(userRow)[0].title.includes("AI reply"), btnsOf(userRow)[0].title);
+check("assistant cluster now reads English", btnsOf(answerRow).map((node) => node.textContent).join("|") === "Reroll|Delete|Trim", btnsOf(answerRow).map((node) => node.textContent));
 check("cluster was rebuilt, not left in Chinese", toolsOf(userRow)?.dataset.sig.endsWith(":en") === true, toolsOf(userRow)?.dataset.sig);
 activeLocale = "zh-CN";
 mount();
-check("switching back relabels to Chinese", toolsOf(userRow)?.children[0].textContent === "撤回", toolsOf(userRow)?.children[0].textContent);
+check("switching back relabels to Chinese", btnsOf(userRow)[0].textContent === "撤回", btnsOf(userRow)[0].textContent);
 
 console.log("== a repeat apply must not double-register ==");
 const seatsBefore = registered.slots.length;
@@ -586,6 +591,204 @@ disposers.length = 0;
 api.apply(ctx);
 check("a re-apply registers the seat again", registered.slots.length === seatsBefore + 1, { before: seatsBefore, after: registered.slots.length });
 check("the guard is set again", globalThis.__DSH_MESSAGE_RECALL_APPLIED__ === true);
+
+console.log("== 0.2.2-rc.5 nested flow, group-key & turn-process ==");
+{
+	const gFlow = new El("div");
+	gFlow.setAttribute("data-chat-flow", "");
+	document.body.appendChild(gFlow);
+
+	const grp = new El("div");
+	grp.setAttribute("data-chat-group-key", "g-12");
+	grp.setAttribute("data-chat-flow-key", "g-12");
+	grp.setAttribute("data-chat-turn", "12");
+	gFlow.appendChild(grp);
+
+	const innerFlow = new El("div");
+	innerFlow.setAttribute("data-chat-flow", "");
+	grp.appendChild(innerFlow);
+
+	const gProc = new El("div");
+	gProc.setAttribute("data-chat-flow-key", "k-proc-12");
+	gProc.setAttribute("data-chat-flow-kind", "turn-process");
+	gProc.setAttribute("data-chat-turn", "12");
+	innerFlow.appendChild(gProc);
+
+	const gAnswer = new El("div");
+	gAnswer.setAttribute("data-chat-flow-key", "k-ans-12");
+	gAnswer.setAttribute("data-chat-flow-kind", "assistant-step");
+	gAnswer.setAttribute("data-chat-turn", "12");
+	innerFlow.appendChild(gAnswer);
+
+	const gTail = new El("div");
+	gTail.setAttribute("data-chat-flow-key", "k-tail-12");
+	gTail.setAttribute("data-chat-flow-kind", "turn-tail");
+	gTail.setAttribute("data-chat-turn", "12");
+	gFlow.appendChild(gTail);
+
+	chatNodes.set("k-proc-12", { key: "k-proc-12", kind: "turn-process", anchorSeq: 120, data: { turn: 12 } });
+	chatNodes.set("k-ans-12", { key: "k-ans-12", kind: "assistant-step", anchorSeq: 121, data: { finalNode: { seq: 121, messageId: "m-121" } } });
+	chatNodes.set("k-tail-12", { key: "k-tail-12", kind: "turn-tail", anchorSeq: 122, data: { turn: 12, seq: 122 } });
+	chatSnapshot.order = [...chatNodes.keys()];
+
+	mount();
+	check("assistant inside nested flow is decorated", toolsOf(gAnswer) !== null);
+	check("group wrapper has no cluster", toolsOf(grp) === null);
+
+	eventWindow.entries = [tombstone(130, { action: "delete", removed: [121], kinds: ["assistant"], turn: 12, preview: "", truncated: false })];
+	mount();
+	check("deleted assistant inside group is hidden", gAnswer.hidden === true);
+	check("turn-process row goes hidden when turn is emptied", gProc.hidden === true);
+	check("turn-tail row goes hidden when turn is emptied", gTail.hidden === true);
+	// Note: gProc is hidden too, so every member inside `grp` is hidden.
+	check("group wrapper hides when all its members are hidden", grp.hidden === true && grp.dataset.mcrGroupHidden === "1", { hidden: grp.hidden, attr: grp.dataset.mcrGroupHidden });
+
+	eventWindow.entries = [];
+	mount();
+	check("group wrapper, turn-process and turn-tail restore when tombstones clear", grp.hidden === false && gProc.hidden === false && gTail.hidden === false && gAnswer.hidden === false);
+}
+
+console.log("== migrated legacy deleteFrom tombstone never swallows later turns ==");
+{
+	const migShadow = api.shadowRanges([
+		{ seq: 500, startSeq: 10, endSeq: 10, action: "migrate", migratedFrom: 20, removed: [10], turn: 1 },
+	]);
+	check("migrated tombstone still hides its own removed seq", migShadow(10) === true);
+	check("migrated tombstone does NOT hide later seqs before 500", migShadow(200) === false && migShadow(499) === false);
+}
+
+console.log("== buttons are disabled while RPC is in flight ==");
+{
+	let resolveRpc;
+	globalThis.fetch = () => new Promise((resolve) => {
+		resolveRpc = () => resolve({ ok: true, status: 200, json: async () => ({ ok: true, value: { seq: 999 } }) });
+	});
+	mount();
+	const btns = btnsOf(userRow);
+	btns[0].click();
+	check("buttons disabled during in-flight RPC", btns.every((b) => b.disabled === true), btns.map((b) => b.disabled));
+	check("active button carries busy marker", btns[0].dataset.busy === "true", btns[0].dataset);
+	resolveRpc();
+	await flush();
+	check("buttons re-enabled after RPC settles", btns.every((b) => b.disabled === false) && btns[0].dataset.busy === undefined, btns.map((b) => b.disabled));
+	globalThis.fetch = async (path, init) => {
+		const body = JSON.parse(init.body);
+		calls.push({ path, body, credentials: init.credentials });
+		return { ok: true, status: 200, json: async () => ({ ok: true, value: { seq: 900 + calls.length, ...body } }) };
+	};
+}
+
+console.log("== reroll UI: latest direct, middle armed, prompt stays visible ==");
+{
+	const rFlow = new El("div");
+	rFlow.setAttribute("data-chat-flow", "");
+	document.body.appendChild(rFlow);
+
+	const rPrompt = new El("div");
+	rPrompt.setAttribute("data-chat-flow-key", "r-u1");
+	rPrompt.setAttribute("data-chat-flow-kind", "user");
+	rPrompt.setAttribute("data-chat-turn", "20");
+	rFlow.appendChild(rPrompt);
+
+	const rAns1 = new El("div");
+	rAns1.setAttribute("data-chat-flow-key", "r-a1");
+	rAns1.setAttribute("data-chat-flow-kind", "assistant-step");
+	rAns1.setAttribute("data-chat-turn", "20");
+	rFlow.appendChild(rAns1);
+
+	const rTail1 = new El("div");
+	rTail1.setAttribute("data-chat-flow-key", "r-t1");
+	rTail1.setAttribute("data-chat-flow-kind", "turn-tail");
+	rTail1.setAttribute("data-chat-turn", "20");
+	rFlow.appendChild(rTail1);
+
+	const rAns2 = new El("div");
+	rAns2.setAttribute("data-chat-flow-key", "r-a2");
+	rAns2.setAttribute("data-chat-flow-kind", "assistant-step");
+	rAns2.setAttribute("data-chat-turn", "21");
+	rFlow.appendChild(rAns2);
+
+	const rTail2 = new El("div");
+	rTail2.setAttribute("data-chat-flow-key", "r-t2");
+	rTail2.setAttribute("data-chat-flow-kind", "turn-tail");
+	rTail2.setAttribute("data-chat-turn", "21");
+	rFlow.appendChild(rTail2);
+
+	chatNodes.set("r-u1", { key: "r-u1", kind: "user", anchorSeq: 200, data: { seq: 200, content: [{ type: "text", text: "重roll问题" }] } });
+	chatNodes.set("r-a1", { key: "r-a1", kind: "assistant-step", anchorSeq: 201, data: { finalNode: { seq: 201, messageId: "m-201" } } });
+	chatNodes.set("r-t1", { key: "r-t1", kind: "turn-tail", anchorSeq: 202, data: { turn: 20, seq: 202 } });
+	chatNodes.set("r-a2", { key: "r-a2", kind: "assistant-step", anchorSeq: 205, data: { finalNode: { seq: 205, messageId: "m-205" } } });
+	chatNodes.set("r-t2", { key: "r-t2", kind: "turn-tail", anchorSeq: 206, data: { turn: 21, seq: 206 } });
+	chatSnapshot.order = [...chatNodes.keys()];
+
+	// First mount: r-u1 (200) is the last visible user prompt; r-a1 (201) and r-a2 (205) are after 200 -> direct reroll.
+	// Meanwhile answerRow (seq 3) is before r-u1 (200) -> middle turn, armed reroll.
+	mount();
+	const midRerollBtn = btnsOf(answerRow)[0];
+	const callsBeforeMid = calls.length;
+	midRerollBtn.click();
+	check("middle-turn reroll arms on first click", calls.length === callsBeforeMid && midRerollBtn.textContent === "确认重roll", { calls: calls.length, text: midRerollBtn.textContent });
+	midRerollBtn.click();
+	await flush();
+	check("middle-turn reroll fires on second click", calls.at(-1)?.body.action === "reroll" && calls.at(-1)?.body.seq === 3, calls.at(-1));
+
+	const latestRerollBtn = btnsOf(rAns2)[0];
+	latestRerollBtn.click();
+	await flush();
+	check("latest-turn reroll fires directly on single click", calls.at(-1)?.body.action === "reroll" && calls.at(-1)?.body.seq === 205, calls.at(-1));
+
+	// Two consecutive reroll tombstones keep rPrompt visible and hide both old replies + tail.
+	eventWindow.entries = [
+		{
+			type: "event",
+			event: {
+				seq: 203,
+				type: "user/message",
+				surfaceOp: { op: "replace", startSeq: 200, endSeq: 201 },
+				data: { content: [{ type: "text", text: "重roll问题" }], source: { kind: "user", producer: "message-recall", action: "reroll", rerollPromptSeq: 200, hideStartSeq: 201, removed: [201], kinds: ["assistant"], turn: 20, preview: "重roll问题", truncated: false } },
+			},
+		},
+		{
+			type: "event",
+			event: {
+				seq: 206,
+				type: "user/message",
+				surfaceOp: { op: "replace", startSeq: 203, endSeq: 205 },
+				data: { content: [{ type: "text", text: "重roll问题" }], source: { kind: "user", producer: "message-recall", action: "reroll", rerollPromptSeq: 200, hideStartSeq: 205, removed: [205], kinds: ["assistant"], turn: 21, preview: "重roll问题", truncated: false } },
+			},
+		},
+	];
+	mount();
+	check("reroll keeps original user prompt row visible", rPrompt.hidden === false, rPrompt.hidden);
+	check("reroll hides both old reply generations and tail", rAns1.hidden === true && rTail1.hidden === true && rAns2.hidden === true, { a1: rAns1.hidden, t1: rTail1.hidden, a2: rAns2.hidden });
+
+	// Cross-turn linked recall after reroll hides prompt, rerolled reply, and orphan turn-21 tail.
+	eventWindow.entries = [
+		{
+			type: "event",
+			event: {
+				seq: 203,
+				type: "user/message",
+				surfaceOp: { op: "replace", startSeq: 200, endSeq: 201 },
+				data: { content: [{ type: "text", text: "重roll问题" }], source: { kind: "user", producer: "message-recall", action: "reroll", rerollPromptSeq: 200, hideStartSeq: 201, removed: [201], kinds: ["assistant"], turn: 20, preview: "重roll问题", truncated: false } },
+			},
+		},
+		{
+			type: "event",
+			event: {
+				seq: 207,
+				type: "user/message",
+				surfaceOp: { op: "replace", startSeq: 203, endSeq: 205 },
+				data: { content: [{ type: "text", text: "[已撤回]" }], source: { kind: "user", producer: "message-recall", action: "recall", removed: [200, 203, 205], kinds: ["user", "assistant"], turn: 20, turns: [20, 21], preview: "重roll问题", truncated: false } },
+			},
+		},
+	];
+	mount();
+	check("cross-turn linked recall hides prompt, rerolled reply, and orphan turn-21 tail", rPrompt.hidden === true && rAns2.hidden === true && rTail2.hidden === true, { p: rPrompt.hidden, a2: rAns2.hidden, t2: rTail2.hidden });
+
+	eventWindow.entries = [];
+	mount();
+}
 
 console.log("== the declaration that the hiding depends on ==");
 // v0.1.4 dropped "sessions" from the inject list and read it optimistically; an

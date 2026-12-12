@@ -14,7 +14,7 @@
  */
 import { readFileSync } from "node:fs";
 import zlib from "node:zlib";
-import { foldSurface } from "@deepseek-ai/dsh-session/surface";
+import { foldSurfaceNodes } from "../lib/main.js";
 
 const file = process.argv[2];
 const tailFlag = process.argv.indexOf("--tail");
@@ -64,7 +64,7 @@ for (const line of text.split("\n")) {
 }
 
 console.log(`events=${events.length} maxSeq=${events.at(-1)?.seq}`);
-const fold = foldSurface(events);
+const fold = { nodes: foldSurfaceNodes(events) };
 console.log(`surface nodes=${fold.nodes.length}: ${fold.nodes.join(",")}`);
 
 const tombstones = events.filter((event) => event.surfaceOp !== undefined && event.surfaceOp !== "append" && event.data?.source?.producer === "message-recall");

@@ -1,7 +1,21 @@
+import { readFileSync } from "node:fs";
 import { Readable } from "node:stream";
-import { Session, SessionId, foldSurface } from "@deepseek-ai/dsh-session";
+import { SessionId } from "@deepseek-ai/dsh-session";
 import { createAssistantMessage, createSystemMessage, createToolResultMessage, createUserMessage } from "@deepseek-ai/dsh-llm";
-import { apply, applyRecall, guardBlankUserMessages, handleRecallRequest, isBlankContent, isLegacyTombstone, migrateLegacyTombstones, PLACEHOLDER_TEXT } from "../lib/main.js";
+import { apply, applyRecall, foldSurfaceNodes, guardBlankUserMessages, handleRecallRequest, isAllowedOrigin, isBlankContent, isLegacyTombstone, isRerollCarrier, isRerollWakeMessage, migrateLegacyTombstones, PLACEHOLDER_TEXT, REROLL_WAKE_ACTION, rewriteRerollWakeMessages } from "../lib/main.js";
+
+let Session;
+let foldSurface;
+try {
+	const storeMod = await import("@deepseek-ai/dsh-session-store");
+	Session = storeMod.Session;
+	foldSurface = storeMod.foldSurface;
+} catch {}
+if (!Session || !foldSurface) {
+	const sessMod = await import("@deepseek-ai/dsh-session");
+	Session ??= sessMod.Session;
+	foldSurface ??= sessMod.foldSurface;
+}
 
 /** Minimal assertion helper: collect failures, print a summary, exit non-zero. */
 const failures = [];
@@ -96,14 +110,14 @@ console.log(`surface nodes: ${JSON.stringify(nodes)}  derived: ${session.deriveM
 check("surface holds the 7 message nodes", nodes.length === 7, nodes);
 check("baseline prose carries both prompts", prose(session.deriveMessages()).includes("第一条提问"));
 
-console.log("== recall one user message ==");
+console.log("== recall one user message (with its AI reply by default) ==");
 const recall = applyRecall(session, { action: "recall", seq: first.seq });
 check("turn resolved from the log", recall.turn === 1, recall.turn);
-check("only the prompt was shadowed", recall.removed.length === 1 && recall.removed[0] === first.seq, recall.removed);
-check("kinds labelled", recall.kinds.join(",") === "user", recall.kinds);
+check("prompt and its reply steps were all shadowed", recall.removed.length === 4 && recall.removed[0] === first.seq && recall.removed.includes(stepCall.seq) && recall.removed.includes(tool.seq) && recall.removed.includes(answer.seq), recall.removed);
+check("kinds labelled", recall.kinds.join(",") === "user,assistant,tool,assistant", recall.kinds);
 let text = prose(session.deriveMessages());
-check("recalled text left the model context", !text.includes("第一条提问"), text);
-check("answers survive the recall", text.includes("第一条最终回答") && text.includes("第二条最终回答"), text);
+check("recalled prompt and its reply left the model context", !text.includes("第一条提问") && !text.includes("工具结果正文") && !text.includes("第一条最终回答"), text);
+check("later turns survive the recall", text.includes("第二条提问") && text.includes("第二条最终回答"), text);
 check("preview recovered the original text", recall.preview === "第一条提问", recall.preview);
 
 console.log("== delete an assistant step (its call + tool result together) ==");
@@ -143,7 +157,7 @@ const again = applyRecall(session, { action: "recall", seq: third.seq });
 check("later prompt recalled", again.removed.length === 1, again.removed);
 
 console.log("== guards ==");
-expectThrow("recall of an assistant message", () => applyRecall(session, { action: "recall", messageId: String(answer.data.message.id) }), "NOT_A_USER_MESSAGE");
+expectThrow("recall of an assistant message", () => applyRecall(session, { action: "recall", messageId: String(answer2.data.message.id) }), "NOT_A_USER_MESSAGE");
 expectThrow("recall of an already recalled message", () => applyRecall(session, { action: "recall", seq: first.seq }), "TARGET_NOT_FOUND");
 expectThrow("recall of the system prompt", () => applyRecall(session, { action: "recall", seq: nodes[0] }), "NOT_DELETABLE");
 expectThrow("unknown seq", () => applyRecall(session, { action: "delete", seq: 9999 }), "TARGET_NOT_FOUND");
@@ -303,8 +317,22 @@ check("an image block counts as content", !isBlankContent([{ type: "image", atta
 	aborted.abort();
 	const stale = { kind: "proceed", messages: [{ role: "user", content: [] }] };
 	check("an aborted step is left alone", await entry.listener({ signal: aborted.signal, messages: stale.messages }, async () => stale) === stale);
-	apply({ get: () => undefined, effect: () => { }, on: () => { throw new Error("guard must not register when disabled"); } }, { emptyContentGuard: false });
-	check("config emptyContentGuard:false disables the guard", true);
+	const disabledListeners = [];
+	apply({
+		get: () => undefined,
+		effect: () => { },
+		on: (event, listener) => { disabledListeners.push({ event, listener }); },
+	}, { emptyContentGuard: false });
+	check("emptyContentGuard:false skips agent/created migration", !disabledListeners.some((x) => x.event === "agent/created"), disabledListeners.map((x) => x.event));
+	const disabledPreStep = disabledListeners.find((x) => x.event === "agent/pre-step");
+	const unpatchedBlank = { kind: "proceed", messages: [{ role: "user", content: [] }] };
+	check("emptyContentGuard:false leaves blank user messages untouched", await disabledPreStep.listener({ signal: new AbortController().signal, messages: unpatchedBlank.messages }, async () => unpatchedBlank) === unpatchedBlank);
+	const wakeOnly = {
+		kind: "enter",
+		messages: [{ role: "user", content: [{ type: "text", text: PLACEHOLDER_TEXT }], source: { kind: "user", producer: "message-recall", action: REROLL_WAKE_ACTION } }],
+	};
+	const wakeRewritten = await disabledPreStep.listener({ signal: new AbortController().signal, messages: wakeOnly.messages }, async () => wakeOnly);
+	check("reroll-wake still rewrites to runtime-context when emptyContentGuard is false", wakeRewritten.messages[0].source.kind === "runtime-context", wakeRewritten.messages);
 }
 
 console.log("== HTTP end to end (mock req/res against a live Session) ==");
@@ -407,8 +435,8 @@ console.log("== the persistence listener's first operation on our event ==");
 {
 	const probe = buildSession();
 	const tombstone = probe.session.append("user/message", createUserMessage({
-		content: [],
-		source: { kind: "plugin", plugin: "message-recall", action: "delete", removed: [probe.first.seq], kinds: ["user"], turn: 1, preview: "第一条提问", truncated: false },
+		content: [{ type: "text", text: PLACEHOLDER_TEXT }],
+		source: { kind: "user", producer: "message-recall", action: "delete", removed: [probe.first.seq], kinds: ["user"], turn: 1, preview: "第一条提问", truncated: false },
 	}), { surfaceOp: { op: "replace", startSeq: probe.first.seq, endSeq: probe.first.seq }, sourceEventSeqs: [probe.first.seq] });
 	let cloneError;
 	try {
@@ -440,6 +468,263 @@ console.log("== the persistence listener's first operation on our event ==");
 	// The tombstone's own data shape, for the record.
 	const source = tombstone.data.source;
 	check("tombstone source keys are plain data", Object.values(source).every((value) => value === null || ["string", "number", "boolean", "object"].includes(typeof value)), Object.keys(source));
+}
+
+console.log("== deleteFrom step alignment & tombstone guard ==");
+{
+	const w = buildSession();
+	const res = applyRecall(w.session, { action: "deleteFrom", seq: w.tool.seq });
+	check("deleteFrom on tool/result aligns back to owning assistant call", res.removed[0] === w.stepCall.seq && res.removed.includes(w.tool.seq), res.removed);
+	const derived = w.session.deriveMessages();
+	check("no dangling tool-call message survives deleteFrom", derived.every((m) => m.role !== "assistant" || !(m.content ?? []).some((b) => b?.type === "tool-call")), derived);
+	expectThrow("deleteFrom on an already recalled/deleted tombstone fails", () => applyRecall(w.session, { action: "deleteFrom", seq: res.seq }), "TARGET_NOT_FOUND");
+}
+
+console.log("== migrateLegacyTombstones preserves originalAction and uses action:migrate ==");
+{
+	const w = buildSession();
+	const victim = w.session.append("user/message", createUserMessage({ content: [{ type: "text", text: "旧截断" }], source: { kind: "user" } }), { surfaceOp: "append" });
+	w.session.append("user/message", createUserMessage({
+		content: [],
+		source: { kind: "user", producer: "message-recall", action: "deleteFrom", removed: [victim.seq], kinds: ["user"], turn: 2, preview: "旧截断", truncated: false },
+	}), { surfaceOp: { op: "replace", startSeq: victim.seq, endSeq: victim.seq }, sourceEventSeqs: [victim.seq] });
+	const count = migrateLegacyTombstones(w.session);
+	const repaired = w.session.snapshotEvents().at(-1);
+	check("legacy deleteFrom migrated to action:migrate", count === 1 && repaired.data.source.action === "migrate" && repaired.data.source.originalAction === "deleteFrom", repaired.data.source);
+}
+
+console.log("== agent/created auto-migrates legacy tombstones & isolates errors ==");
+{
+	const w = buildLegacyWorld();
+	let flushed = 0;
+	const createdListeners = [];
+	const warns = [];
+	const acCtx = {
+		get: (n) => (n === "sessions" ? { flush: async () => { flushed += 1; } } : undefined),
+		effect: () => {},
+		on: (event, listener) => {
+			if (event === "agent/created") createdListeners.push(listener);
+		},
+		logger: { info: () => {}, warn: (...args) => warns.push(args) },
+	};
+	apply(acCtx);
+	check("registers agent/created listener", createdListeners.length === 1, createdListeners.length);
+	await createdListeners[0]({ agent: { session: w.session }, signal: new AbortController().signal });
+	check("agent/created migrated legacy tombstone and flushed", flushed === 1 && w.session.deriveMessages().every((m) => m.content.length > 0), flushed);
+	let threw = false;
+	try {
+		await createdListeners[0]({ agent: { session: { snapshotEvents: () => { throw new Error("corrupt"); } } }, signal: new AbortController().signal });
+	} catch {
+		threw = true;
+	}
+	check("agent/created swallows migration failure so agent startup never blocks", !threw && warns.length === 1, { threw, warns: warns.length });
+}
+
+console.log("== runUnderMaintenance distinguishes busy lock (423) from internal error (500) ==");
+{
+	const w = buildSession();
+	const busyAgent = {
+		session: w.session,
+		runMaintenance: async () => { throw new Error("agent already has active work"); },
+	};
+	const busyCtx = {
+		get: (n) => (n === "agents" ? { get: () => busyAgent } : n === "sessions" ? { get: () => w.session, flush: async () => {} } : undefined),
+	};
+	const busyRes = mockResponse();
+	await handleRecallRequest(busyCtx, mockRequest({ sessionId: "session-verify", action: "delete", seq: w.first.seq }), busyRes);
+	check("active lock failure answers 423 AGENT_BUSY", busyRes.status === 423 && JSON.parse(busyRes.body).error.code === "AGENT_BUSY", busyRes);
+
+	const flushFailAgent = {
+		session: w.session,
+		runMaintenance: async (task) => await task(new AbortController().signal),
+	};
+	const errorsLogged = [];
+	const failCtx = {
+		get: (n) => (n === "agents" ? { get: () => flushFailAgent } : n === "sessions" ? { get: () => w.session, flush: async () => { throw new Error("disk full"); } } : undefined),
+		logger: { error: (...args) => errorsLogged.push(args) },
+	};
+	const failRes = mockResponse();
+	await handleRecallRequest(failCtx, mockRequest({ sessionId: "session-verify", action: "delete", seq: w.first.seq }), failRes);
+	check("flush failure answers 500 INTERNAL and logs error", failRes.status === 500 && JSON.parse(failRes.body).error.code === "INTERNAL" && errorsLogged.length === 1, { status: failRes.status, body: failRes.body, logged: errorsLogged.length });
+}
+
+console.log("== inspectSession cold/live paths & foldSurfaceNodes ==");
+{
+	const w = buildLegacyWorld();
+	const events = w.session.snapshotEvents();
+	check("foldSurfaceNodes matches dsh-session foldSurface", JSON.stringify(foldSurfaceNodes(events)) === JSON.stringify(foldSurface(events).nodes));
+	const coldCtx = {
+		get: (n) => (n === "sessionQuery" ? { readSession: async () => ({ events }) } : undefined),
+	};
+	const coldInspect = mockResponse();
+	await handleRecallRequest(coldCtx, mockRequest({ sessionId: "session-cold", action: "inspect" }), coldInspect);
+	const coldBody = JSON.parse(coldInspect.body);
+	check("cold inspect exposes producer, onSurface, legacyOnSurface", coldInspect.status === 200 && coldBody.value.tombstones[0].producer === "message-recall" && coldBody.value.tombstones[0].onSurface === true && coldBody.value.tombstones[0].legacyOnSurface === true, coldBody.value?.tombstones);
+}
+
+console.log("== HTTP origin & input guards ==");
+{
+	const evilReq = mockRequest({ sessionId: "session-verify", action: "inspect" });
+	evilReq.headers.origin = "https://evil.example";
+	evilReq.headers.host = "127.0.0.1:19387";
+	const evilRes = mockResponse();
+	await handleRecallRequest(httpCtx, evilReq, evilRes);
+	check("cross-origin request answers 403 FORBIDDEN", evilRes.status === 403 && JSON.parse(evilRes.body).error.code === "FORBIDDEN", evilRes);
+
+	const localReq = mockRequest({ sessionId: "session-verify", action: "inspect" });
+	localReq.headers.origin = "http://127.0.0.1:19387";
+	localReq.headers.host = "127.0.0.1:19387";
+	check("loopback origin allowed", isAllowedOrigin(localReq) === true);
+
+	const badAction = mockResponse();
+	await handleRecallRequest(httpCtx, mockRequest({ sessionId: "session-verify", action: "nuke", seq: 1 }), badAction);
+	check("unknown HTTP action answers 400 INVALID_REQUEST", badAction.status === 400 && JSON.parse(badAction.body).error.code === "INVALID_REQUEST", badAction);
+}
+
+console.log("== reroll: in-place regeneration without tombstone noise ==");
+{
+	const rw = buildSession();
+	const r1 = applyRecall(rw.session, { action: "reroll", seq: rw.answer2.seq });
+	check("reroll anchors on turn 2 prompt and removes only answer2", r1.rerollPromptSeq === rw.second.seq && r1.removed.length === 1 && r1.removed[0] === rw.answer2.seq, r1);
+	const derived1 = prose(rw.session.deriveMessages());
+	check("reroll keeps original prompt and removes placeholder noise", derived1.includes("第二条提问") && !derived1.includes("第二条最终回答") && !derived1.includes(PLACEHOLDER_TEXT), derived1);
+	const carrier1 = rw.session.snapshotEvents().find((e) => e.seq === r1.seq);
+	check("reroll carrier recognised", isRerollCarrier(carrier1) === true);
+
+	// Append a second generated reply and reroll a second time.
+	rw.session.append("turn/start", { turn: 3 });
+	const gen2 = rw.session.append("assistant/message", {
+		turn: 3,
+		step: 1,
+		message: createAssistantMessage({ content: [{ type: "text", text: "重生成回答2" }], source: { provider: "p", model: "m" } }),
+		stream: [],
+	}, { surfaceOp: "append" });
+	rw.session.append("turn/end", { turn: 3, reason: { kind: "completed" } });
+	const r2 = applyRecall(rw.session, { action: "reroll", seq: gen2.seq });
+	check("consecutive reroll preserves original rerollPromptSeq", r2.rerollPromptSeq === rw.second.seq && r2.removed.includes(gen2.seq), r2);
+	const derived2 = prose(rw.session.deriveMessages());
+	check("consecutive reroll keeps original prompt and drops gen2", derived2.includes("第二条提问") && !derived2.includes("重生成回答2"), derived2);
+
+	// After reroll, recalling the original prompt seq locates the carrier and hides the original prompt too.
+	const afterRecall = applyRecall(rw.session, { action: "recall", seq: rw.second.seq });
+	check("recall after reroll locates carrier and includes original prompt seq", afterRecall.removed.includes(rw.second.seq) && !prose(rw.session.deriveMessages()).includes("第二条提问"), afterRecall);
+
+	// Reroll from a middle turn assistant/tool step truncates trailing turns and cleans the whole step.
+	const mw = buildSession();
+	const rMid = applyRecall(mw.session, { action: "reroll", seq: mw.tool.seq });
+	check("reroll from tool/result removes tool step + trailing turn", rMid.rerollPromptSeq === mw.first.seq && rMid.removed.includes(mw.stepCall.seq) && rMid.removed.includes(mw.tool.seq) && rMid.removed.includes(mw.answer2.seq), rMid);
+	const derivedMid = prose(mw.session.deriveMessages());
+	check("middle-turn reroll keeps first prompt and drops trailing turns", derivedMid.includes("第一条提问") && !derivedMid.includes("第二条提问") && !derivedMid.includes("工具结果正文"), derivedMid);
+
+	expectThrow("reroll on a user message rejects", () => applyRecall(buildSession().session, { action: "reroll", seq: 2 }), "NOT_AN_ASSISTANT_MESSAGE");
+
+	// End-to-end HTTP reroll pushes a wakeup message via agent.followup and pre-step rewrites it to runtime-context.
+	const hw = buildSession();
+	const followups = [];
+	const hwAgent = {
+		session: hw.session,
+		runMaintenance: async (task) => await task(new AbortController().signal),
+		followup: (msg) => followups.push(msg),
+	};
+	const hwCtx = {
+		get: (n) => (n === "agents" ? { get: () => hwAgent } : n === "sessions" ? { get: () => hw.session, flush: async () => {} } : undefined),
+	};
+	const rerollRes = mockResponse();
+	await handleRecallRequest(hwCtx, mockRequest({ sessionId: "session-verify", action: "reroll", seq: hw.answer2.seq }), rerollRes);
+	check("HTTP reroll answers 200 and queues reroll-wake followup", rerollRes.status === 200 && followups.length === 1 && isRerollWakeMessage(followups[0]), { status: rerollRes.status, followups });
+	const rewritten = rewriteRerollWakeMessages(followups);
+	check("rewriteRerollWakeMessages converts wake message to runtime-context", rewritten.count === 1 && rewritten.messages[0].source.kind === "runtime-context", rewritten);
+}
+
+console.log("== recall with reply: opt-out, steering boundary, deleted-step, reroll+reply & HTTP ==");
+{
+	// 1. includeReply: false keeps AI reply
+	const optOut = buildSession();
+	const rOnly = applyRecall(optOut.session, { action: "recall", seq: optOut.first.seq, includeReply: false });
+	check("includeReply:false shadows only the prompt", rOnly.removed.length === 1 && rOnly.removed[0] === optOut.first.seq, rOnly.removed);
+	check("includeReply:false keeps the assistant answer", prose(optOut.session.deriveMessages()).includes("第一条最终回答"));
+
+	// 2. user prompt without a reply removes only itself
+	const noReply = buildSession();
+	noReply.session.append("turn/start", { turn: 3 });
+	const pending = noReply.session.append("user/message", createUserMessage({ content: [{ type: "text", text: "刚发出去还没回" }], source: { kind: "user" } }), { surfaceOp: "append" });
+	noReply.session.append("turn/end", { turn: 3, reason: { kind: "completed" } });
+	const rPending = applyRecall(noReply.session, { action: "recall", seq: pending.seq });
+	check("prompt without reply removes only itself", rPending.removed.length === 1 && rPending.removed[0] === pending.seq, rPending.removed);
+
+	// 3. steering user message inside the same turn stops the linked recall
+	const st = Session.create(SessionId("session-steering"));
+	st.append("system/message", { turn: 0, step: 0, message: createSystemMessage("sys", "verify") }, { surfaceOp: "append" });
+	st.append("turn/start", { turn: 1 });
+	const p1 = st.append("user/message", createUserMessage({ content: [{ type: "text", text: "原始问题" }], source: { kind: "user" } }), { surfaceOp: "append" });
+	const a1 = st.append("assistant/message", { turn: 1, step: 1, message: createAssistantMessage({ content: [{ type: "text", text: "前置回复" }], source: { provider: "p", model: "m" } }), stream: [] }, { surfaceOp: "append" });
+	const steer = st.append("user/message", createUserMessage({ content: [{ type: "text", text: "中途插话" }], source: { kind: "user" } }), { surfaceOp: "append" });
+	const a2 = st.append("assistant/message", { turn: 1, step: 2, message: createAssistantMessage({ content: [{ type: "text", text: "插话后回复" }], source: { provider: "p", model: "m" } }), stream: [] }, { surfaceOp: "append" });
+	st.append("turn/end", { turn: 1, reason: { kind: "completed" } });
+	const rSteer = applyRecall(st, { action: "recall", seq: p1.seq });
+	const stText = prose(st.deriveMessages());
+	check("recall stops before mid-turn steering prompt", rSteer.removed.length === 2 && rSteer.removed.includes(p1.seq) && rSteer.removed.includes(a1.seq) && !rSteer.removed.includes(steer.seq), rSteer.removed);
+	check("steering prompt and its reply survive", stText.includes("中途插话") && stText.includes("插话后回复") && !stText.includes("原始问题") && !stText.includes("前置回复"), stText);
+
+	// 4. deleted assistant step inside same turn does not block absorbing final answer; deleted user prompt in next turn blocks crossing
+	const gap = buildSession();
+	applyRecall(gap.session, { action: "delete", seq: gap.stepCall.seq });
+	applyRecall(gap.session, { action: "delete", seq: gap.second.seq });
+	const rGap = applyRecall(gap.session, { action: "recall", seq: gap.first.seq });
+	const gapText = prose(gap.session.deriveMessages());
+	check("recall absorbs same-turn reply after a deleted assistant step", rGap.removed.includes(gap.first.seq) && rGap.removed.includes(gap.answer.seq), rGap.removed);
+	check("recall stops before next turn user-deletion tombstone and keeps answer2", !rGap.removed.includes(gap.answer2.seq) && gapText.includes("第二条最终回答"), { removed: rGap.removed, gapText });
+
+	// 5. reroll followed by a generated reply in a new turn, then recall removes both carrier and new reply + records turns
+	const rr = buildSession();
+	applyRecall(rr.session, { action: "reroll", seq: rr.answer2.seq });
+	rr.session.append("turn/start", { turn: 3 });
+	const rrNewReply = rr.session.append("assistant/message", {
+		turn: 3,
+		step: 1,
+		message: createAssistantMessage({ content: [{ type: "text", text: "重roll后的新回答" }], source: { provider: "p", model: "m" } }),
+		stream: [],
+	}, { surfaceOp: "append" });
+	rr.session.append("turn/end", { turn: 3, reason: { kind: "completed" } });
+	const rAfterReroll = applyRecall(rr.session, { action: "recall", seq: rr.second.seq });
+	const rrText = prose(rr.session.deriveMessages());
+	check("recall after reroll removes prompt, carrier, and new reply across turns", rAfterReroll.removed.includes(rr.second.seq) && rAfterReroll.removed.includes(rrNewReply.seq) && rAfterReroll.turns.includes(2) && rAfterReroll.turns.includes(3), rAfterReroll);
+	check("recalled prompt and new reply both left context", !rrText.includes("第二条提问") && !rrText.includes("重roll后的新回答") && rrText.includes("第一条最终回答"), rrText);
+
+	// 6. HTTP includeReply validation & config recallWithReply:false fallback
+	const httpRecall = buildSession();
+	const mkHttpCtx = (s) => {
+		const agent = { session: s, runMaintenance: async (task) => await task(new AbortController().signal) };
+		return {
+			get: (n) => (n === "agents" ? { get: () => agent } : n === "sessions" ? { get: () => s, flush: async () => {} } : undefined),
+		};
+	};
+	const badFlagRes = mockResponse();
+	await handleRecallRequest(mkHttpCtx(httpRecall.session), mockRequest({ sessionId: "session-verify", action: "recall", seq: httpRecall.first.seq, includeReply: "yes" }), badFlagRes);
+	check("non-boolean includeReply answers 400 INVALID_REQUEST", badFlagRes.status === 400 && JSON.parse(badFlagRes.body).error.code === "INVALID_REQUEST", badFlagRes);
+
+	const optOutHttpRes = mockResponse();
+	await handleRecallRequest(mkHttpCtx(httpRecall.session), mockRequest({ sessionId: "session-verify", action: "recall", seq: httpRecall.first.seq, includeReply: false }), optOutHttpRes);
+	check("HTTP includeReply:false recalls only prompt", optOutHttpRes.status === 200 && JSON.parse(optOutHttpRes.body).value.removed.length === 1 && prose(httpRecall.session.deriveMessages()).includes("第一条最终回答"), optOutHttpRes.body);
+
+	const cfgOff = buildSession();
+	const cfgOffRes = mockResponse();
+	await handleRecallRequest(mkHttpCtx(cfgOff.session), mockRequest({ sessionId: "session-verify", action: "recall", seq: cfgOff.first.seq }), cfgOffRes, { recallWithReply: false });
+	check("handleRecallRequest honors config recallWithReply:false default", cfgOffRes.status === 200 && JSON.parse(cfgOffRes.body).value.removed.length === 1 && prose(cfgOff.session.deriveMessages()).includes("第一条最终回答"), cfgOffRes.body);
+}
+
+console.log("== package.json compatibility against dsh-app-boot ==");
+try {
+	const { evaluatePluginCompatibility } = await import("@deepseek-ai/dsh-app-boot");
+	const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+	check("compatible with 0.1.7-rc.2", evaluatePluginCompatibility(manifest, {}, "0.1.7-rc.2") === undefined);
+	check("compatible with 0.2.2-rc.5", evaluatePluginCompatibility(manifest, {}, "0.2.2-rc.5") === undefined);
+	check("compatible with 0.3.0-rc.1", evaluatePluginCompatibility(manifest, {}, "0.3.0-rc.1") === undefined);
+	check("compatible with 0.3.0", evaluatePluginCompatibility(manifest, {}, "0.3.0") === undefined);
+	check("rejects 0.1.6", evaluatePluginCompatibility(manifest, {}, "0.1.6") !== undefined);
+	check("rejects 0.4.0-alpha.1", evaluatePluginCompatibility(manifest, {}, "0.4.0-alpha.1") !== undefined);
+} catch (error) {
+	console.log(`  skip dsh-app-boot compat check (${error.message})`);
 }
 
 console.log(failures.length === 0 ? "\nALL CHECKS PASSED" : `\nFAILURES: ${failures.length} -> ${failures.join("; ")}`);

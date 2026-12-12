@@ -16,8 +16,22 @@ import { join } from "node:path";
 
 import { Context } from "@deepseek-ai/cordis";
 import { createSystemMessage, createUserMessage } from "@deepseek-ai/dsh-llm";
-import { SESSION_FORMAT_VERSION, Session, SessionId, foldSurface } from "@deepseek-ai/dsh-session";
-import JsonlSessionPersistence from "@deepseek-ai/dsh-session-persistence-jsonl";
+import { SESSION_FORMAT_VERSION, SessionId } from "@deepseek-ai/dsh-session";
+import * as jsonlPersistence from "@deepseek-ai/dsh-session-persistence-jsonl";
+import { applyRecall, migrateLegacyTombstones, PLACEHOLDER_TEXT } from "../lib/main.js";
+
+let Session;
+let foldSurface;
+try {
+	const storeMod = await import("@deepseek-ai/dsh-session-store");
+	Session = storeMod.Session;
+	foldSurface = storeMod.foldSurface;
+} catch {}
+if (!Session || !foldSurface) {
+	const sessMod = await import("@deepseek-ai/dsh-session");
+	Session ??= sessMod.Session;
+	foldSurface ??= sessMod.foldSurface;
+}
 
 const failures = [];
 function check(label, condition, detail) {
@@ -32,7 +46,8 @@ const root = mkdtempSync(join(tmpdir(), "mcr-persistence-"));
 console.log(`root=${root}`);
 
 const ctx = new Context();
-const backend = new JsonlSessionPersistence(ctx, { root, compression: "zstd" });
+await jsonlPersistence.apply(ctx, { root, compression: "zstd" });
+const backend = ctx.get("sessionPersistence");
 
 const id = SessionId("session-mcr-persistence-test");
 const meta = { version: SESSION_FORMAT_VERSION, id, createdAt: Date.now(), cwd: process.cwd(), isSeeded: false };
@@ -53,10 +68,8 @@ session.append("assistant/message", {
 }, { surfaceOp: "append" });
 session.append("step/end", { turn: 1, step: 1 });
 session.append("turn/end", { turn: 1, reason: { kind: "completed" } });
-const tombstone = session.append("user/message", createUserMessage({
-	content: [],
-	source: { kind: "user", producer: "message-recall", action: "delete", removed: [prompt.seq], kinds: ["user"], turn: 1, preview: "will be deleted", truncated: false },
-}), { surfaceOp: { op: "replace", startSeq: prompt.seq, endSeq: prompt.seq }, sourceEventSeqs: [prompt.seq] });
+const applied = applyRecall(session, { action: "delete", seq: prompt.seq });
+const tombstone = session.snapshotEvents().find((event) => event.seq === applied.seq);
 console.log(`  events=${session.snapshotEvents().length} tombstoneSeq=${tombstone.seq} liveSurface=${JSON.stringify([...session.surface.nodes])}`);
 
 // Write them through the backend exactly like the persistence plugin does.
@@ -88,6 +101,89 @@ const reopened = Session.create(id, stored.events, meta);
 const derived = reopened.deriveMessages().map((message) => (message.content ?? []).filter((block) => block?.type === "text").map((block) => block.text).join(""));
 check("a reopened Session does not derive the deleted text", !derived.some((text) => text.includes("will be deleted")), derived);
 check("a reopened Session still derives the answer", derived.some((text) => text.includes("answer")), derived);
+check("the tombstone carries the non-empty placeholder on disk", replaces[0]?.data?.content?.[0]?.text === PLACEHOLDER_TEXT, replaces[0]?.data?.content);
+
+// Verify a legacy empty deleteFrom tombstone migrated via migrateLegacyTombstones
+// round-trips cleanly with action:"migrate" and originalAction:"deleteFrom".
+const migId = SessionId("session-mcr-migrate-persistence");
+const migMeta = { version: SESSION_FORMAT_VERSION, id: migId, createdAt: Date.now(), cwd: process.cwd(), isSeeded: false };
+const migSession = Session.create(migId, [], migMeta);
+migSession.append("turn/start", { turn: 1 });
+const migPrompt = migSession.append("user/message", createUserMessage({ content: [{ type: "text", text: "old prompt" }], source: { kind: "user" } }), { surfaceOp: "append" });
+migSession.append("turn/end", { turn: 1, reason: { kind: "completed" } });
+migSession.append("user/message", createUserMessage({
+	content: [],
+	source: { kind: "user", producer: "message-recall", action: "deleteFrom", removed: [migPrompt.seq], kinds: ["user"], turn: 1, preview: "old prompt", truncated: false },
+}), { surfaceOp: { op: "replace", startSeq: migPrompt.seq, endSeq: migPrompt.seq }, sourceEventSeqs: [migPrompt.seq] });
+const migCount = migrateLegacyTombstones(migSession);
+check("legacy deleteFrom tombstone migrated", migCount === 1, migCount);
+const migHandle = await backend.create(migMeta);
+await migHandle.append(migSession.snapshotEvents());
+await migHandle.flush();
+await migHandle.close();
+const migReader = await backend.open(migId, "read");
+const migStored = await migReader.read();
+await migReader.close();
+const migRepair = migStored.events.at(-1);
+check("migrated tombstone round-trips with action:migrate", migRepair?.data?.source?.action === "migrate" && migRepair?.data?.source?.originalAction === "deleteFrom", migRepair?.data?.source);
+
+// Verify a reroll replacement carrying the original user prompt round-trips cleanly.
+const rerollId = SessionId("session-mcr-reroll-persistence");
+const rerollMeta = { version: SESSION_FORMAT_VERSION, id: rerollId, createdAt: Date.now(), cwd: process.cwd(), isSeeded: false };
+const rerollSession = Session.create(rerollId, [], rerollMeta);
+rerollSession.append("turn/start", { turn: 1 });
+rerollSession.append("step/start", { turn: 1, step: 1 });
+const rerollPrompt = rerollSession.append("user/message", createUserMessage({ content: [{ type: "text", text: "reroll prompt" }], source: { kind: "user" } }), { surfaceOp: "append" });
+const rerollAnswer = rerollSession.append("assistant/message", {
+	turn: 1,
+	step: 1,
+	message: { id: "m-reroll", role: "assistant", content: [{ type: "text", text: "old reply" }], source: { kind: "model", provider: "p", model: "m" } },
+	stream: [],
+}, { surfaceOp: "append" });
+rerollSession.append("step/end", { turn: 1, step: 1 });
+rerollSession.append("turn/end", { turn: 1, reason: { kind: "completed" } });
+const rerolled = applyRecall(rerollSession, { action: "reroll", seq: rerollAnswer.seq });
+const rrHandle = await backend.create(rerollMeta);
+await rrHandle.append(rerollSession.snapshotEvents());
+await rrHandle.flush();
+await rrHandle.close();
+const rrReader = await backend.open(rerollId, "read");
+const rrStored = await rrReader.read();
+await rrReader.close();
+const rrNode = rrStored.events.find((e) => e.seq === rerolled.seq);
+const rrReopened = Session.create(rerollId, rrStored.events, rerollMeta);
+const rrDerived = rrReopened.deriveMessages().map((m) => (m.content ?? []).filter((b) => b?.type === "text").map((b) => b.text).join(""));
+check("reroll replacement round-trips with rerollPromptSeq", rrNode?.data?.source?.action === "reroll" && rrNode?.data?.source?.rerollPromptSeq === rerollPrompt.seq, rrNode?.data?.source);
+check("reopened rerolled Session keeps prompt and drops old reply", rrDerived.some((t) => t.includes("reroll prompt")) && !rrDerived.some((t) => t.includes("old reply")), rrDerived);
+
+// Verify linked recall (prompt + assistant reply) round-trips cleanly and stays gone on reopen.
+const linkedId = SessionId("session-mcr-linked-recall-persistence");
+const linkedMeta = { version: SESSION_FORMAT_VERSION, id: linkedId, createdAt: Date.now(), cwd: process.cwd(), isSeeded: false };
+const linkedSession = Session.create(linkedId, [], linkedMeta);
+linkedSession.append("turn/start", { turn: 1 });
+linkedSession.append("step/start", { turn: 1, step: 1 });
+linkedSession.append("system/message", { turn: 1, step: 1, message: createSystemMessage("linked recall probe", "mcr-test") }, { surfaceOp: "append" });
+const linkedPrompt = linkedSession.append("user/message", createUserMessage({ content: [{ type: "text", text: "linked prompt" }], source: { kind: "user" } }), { surfaceOp: "append" });
+const linkedAnswer = linkedSession.append("assistant/message", {
+	turn: 1,
+	step: 1,
+	message: { id: "m-linked", role: "assistant", content: [{ type: "text", text: "linked reply" }], source: { kind: "model", provider: "p", model: "m" } },
+	stream: [],
+}, { surfaceOp: "append" });
+linkedSession.append("step/end", { turn: 1, step: 1 });
+linkedSession.append("turn/end", { turn: 1, reason: { kind: "completed" } });
+const linkedRes = applyRecall(linkedSession, { action: "recall", seq: linkedPrompt.seq });
+check("linked recall shadows both prompt and reply", linkedRes.removed.includes(linkedPrompt.seq) && linkedRes.removed.includes(linkedAnswer.seq), linkedRes.removed);
+const lrHandle = await backend.create(linkedMeta);
+await lrHandle.append(linkedSession.snapshotEvents());
+await lrHandle.flush();
+await lrHandle.close();
+const lrReader = await backend.open(linkedId, "read");
+const lrStored = await lrReader.read();
+await lrReader.close();
+const lrReopened = Session.create(linkedId, lrStored.events, linkedMeta);
+const lrDerived = lrReopened.deriveMessages().map((m) => (m.content ?? []).filter((b) => b?.type === "text").map((b) => b.text).join(""));
+check("reopened linked-recall Session drops both prompt and reply", !lrDerived.some((t) => t.includes("linked prompt")) && !lrDerived.some((t) => t.includes("linked reply")), lrDerived);
 
 // The root cause, pinned: the durable format refuses `kind: "plugin"`, and a
 // refusing encoder fails the whole batch — the event stays in memory, renders,
@@ -110,6 +206,7 @@ try {
 check("a `kind: \"plugin\"` source is refused by the durable format", legacyError !== undefined, legacyError === undefined ? "it was accepted" : undefined);
 if (legacyError !== undefined) console.log(`       (${String(legacyError.message).split("\n")[0]})`);
 
+await ctx.scope?.dispose?.();
 rmSync(root, { recursive: true, force: true });
 console.log(failures.length === 0 ? "\nALL PERSISTENCE CHECKS PASSED" : `\nFAILURES: ${failures.length} -> ${failures.join("; ")}`);
 process.exit(failures.length === 0 ? 0 : 1);
