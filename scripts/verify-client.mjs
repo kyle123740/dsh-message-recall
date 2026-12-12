@@ -288,7 +288,10 @@ api.apply(ctx);
 check("dictionaries registered for zh + en", registered.locale.some((entry) => entry.ns === "message-recall" && entry.locales.includes("zh") && entry.locales.includes("en")), registered.locale);
 const seat = registered.slots.find((entry) => entry.name === "conversation.input.overlay");
 check("headless entry registered into conversation.input.overlay", seat !== undefined, registered.slots.map((entry) => entry.name));
-check("style tag installed once", document.head.children.some((node) => node.dataset.pluginCss === "message-recall"), document.head.children.length);
+const styleTag = document.head.children.find((node) => node.dataset.pluginCss === "message-recall");
+check("style tag installed once", styleTag !== undefined, document.head.children.length);
+const toolsRule = styleTag?.textContent.match(/\.dsh-mcr-tools\{[^}]*\}/)?.[0] ?? "";
+check("toolbar is persistently visible below messages (no opacity:0 or top:-15px)", toolsRule !== "" && !toolsRule.includes("opacity:0") && !toolsRule.includes("top:-15px"), toolsRule);
 api.apply(ctx);
 check("second apply did not duplicate the style tag", document.head.querySelectorAll(`style[data-plugin-css="message-recall"]`).length === 1);
 

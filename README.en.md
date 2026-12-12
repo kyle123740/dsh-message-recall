@@ -4,7 +4,7 @@
 
 > **In short: let yourself Recall a prompt (together with its AI reply), Reroll an answer in place, Delete a single message, or Trim everything from a point onward in [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/dsh) — without forking a new session or having deleted messages come back after a restart.**
 
-Hover over any message row and a pill toolbar appears at the top-right corner:
+Right **underneath every prompt and AI reply** (always visible, no hovering required), you get a crisp pill toolbar:
 
 ```text
 Your prompt         [ ↩ Recall ]  |  [ 🗑 Delete ]  [ ✂ Trim ]
@@ -33,17 +33,22 @@ AI reply / tool row [ ↻ Reroll ]  |  [ 🗑 Delete ]  [ ✂ Trim ]
 Run one of the commands below in DSH's built-in terminal (or any terminal with `dsh`):
 
 ```bash
-# DSH Desktop (install latest from GitHub)
+# DSH Desktop (install latest from npm)
+dsh plugin --profile desktop add @kyle123740/dsh-message-recall
+
+# Or install latest from GitHub
 dsh plugin --profile desktop add github:kyle123740/dsh-message-recall
 
 # DSH Web (swap profile to web)
-dsh plugin --profile web add github:kyle123740/dsh-message-recall
+dsh plugin --profile web add @kyle123740/dsh-message-recall
 ```
 
-To pin `v0.3.0` specifically:
+To pin `v0.3.1` specifically:
 
 ```bash
-dsh plugin --profile desktop add github:kyle123740/dsh-message-recall#v0.3.0
+dsh plugin --profile desktop add @kyle123740/dsh-message-recall@0.3.1
+# or
+dsh plugin --profile desktop add github:kyle123740/dsh-message-recall#v0.3.1
 ```
 
 > ⚠️ **Check the scoped package name**: The bare npm package `dsh-message-recall` belongs to a different author's plugin ([Jipcon/DSH-plugins](https://github.com/Jipcon/DSH-plugins)) and is **unrelated** to this repository. This plugin is always scoped as **`@kyle123740/dsh-message-recall`** (`dsh plugin --profile desktop add @kyle123740/dsh-message-recall`).

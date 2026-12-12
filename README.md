@@ -4,7 +4,7 @@
 
 > **一句话介绍：让你在 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/dsh) 里像聊天软件一样随时「撤回提问」「让 AI 重答（重roll）」「删掉某条消息」或「截断后面的对话」，而且不用新建窗口、刷新重启也不会恢复。**
 
-把鼠标放到对话里的任意一条消息上，右上角就会浮出一个小胶囊工具栏：
+把鼠标放到对话里的任意一条消息上（无需悬停查找），**每条消息与 AI 回复的正下方**都会直接固定显示一组清晰的胶囊按钮：
 
 ```text
 你的提问        [ ↩ 撤回 ]  |  [ 🗑 删除 ]  [ ✂ 删此后 ]
@@ -33,17 +33,22 @@ AI 回复 / 工具  [ ↻ 重roll ] |  [ 🗑 删除 ]  [ ✂ 删此后 ]
 打开 DSH 内置终端（或系统终端），复制下面对应的一行命令运行：
 
 ```bash
-# DSH 桌面版（从 GitHub 安装最新版）
+# DSH 桌面版（从 npm 安装最新版）
+dsh plugin --profile desktop add @kyle123740/dsh-message-recall
+
+# 或从 GitHub 安装最新版
 dsh plugin --profile desktop add github:kyle123740/dsh-message-recall
 
 # 如果你使用的是网页版，把 desktop 改成 web
-dsh plugin --profile web add github:kyle123740/dsh-message-recall
+dsh plugin --profile web add @kyle123740/dsh-message-recall
 ```
 
-如果你想固定安装 `v0.3.0` 版本：
+如果你想固定安装 `v0.3.1` 版本：
 
 ```bash
-dsh plugin --profile desktop add github:kyle123740/dsh-message-recall#v0.3.0
+dsh plugin --profile desktop add @kyle123740/dsh-message-recall@0.3.1
+# 或
+dsh plugin --profile desktop add github:kyle123740/dsh-message-recall#v0.3.1
 ```
 
 > ⚠️ **注意别装错包名**：npm 上有一个同名的无前缀包 `dsh-message-recall` 是其他作者的插件（[Jipcon/DSH-plugins](https://github.com/Jipcon/DSH-plugins)），与本项目**无关**。本插件全名始终带有作用域前缀 **`@kyle123740/dsh-message-recall`**（如果从 npm 安装，请务必确认安装这个全名：`dsh plugin --profile desktop add @kyle123740/dsh-message-recall`）。
