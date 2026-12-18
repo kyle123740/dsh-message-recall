@@ -15,22 +15,32 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { Context } from "@deepseek-ai/cordis";
-import { createSystemMessage, createUserMessage } from "@deepseek-ai/dsh-llm";
-import { SESSION_FORMAT_VERSION, SessionId } from "@deepseek-ai/dsh-session";
+import { createAssistantMessage, createSystemMessage, createToolResultMessage, createUserMessage } from "@deepseek-ai/dsh-llm";
+import * as sessMod from "@deepseek-ai/dsh-session";
 import * as jsonlPersistence from "@deepseek-ai/dsh-session-persistence-jsonl";
-import { applyRecall, migrateLegacyTombstones, PLACEHOLDER_TEXT } from "../lib/main.js";
+import { applyRecall, migrateLegacyTombstones, PLACEHOLDER_TEXT, rewriteAssistantEditMessages } from "../lib/main.js";
+
+const { SESSION_FORMAT_VERSION, SessionId } = sessMod;
 
 let Session;
 let foldSurface;
+let ArraySessionData;
 try {
 	const storeMod = await import("@deepseek-ai/dsh-session-store");
 	Session = storeMod.Session;
 	foldSurface = storeMod.foldSurface;
 } catch {}
-if (!Session || !foldSurface) {
-	const sessMod = await import("@deepseek-ai/dsh-session");
-	Session ??= sessMod.Session;
-	foldSurface ??= sessMod.foldSurface;
+try {
+	ArraySessionData = (await import("@deepseek-ai/dsh-session-data")).ArraySessionData;
+} catch {}
+Session ??= sessMod.Session;
+foldSurface ??= sessMod.foldSurface;
+
+function createSession(id, events = [], meta) {
+	if (typeof Session.create === "function") return Session.create(id, events, meta);
+	const header = meta ?? { version: SESSION_FORMAT_VERSION, id, createdAt: Date.now(), cwd: process.cwd(), isSeeded: false };
+	const data = new ArraySessionData({ header, events: [...events], inheritedEventCount: 0 }, undefined);
+	return Session.fromData(data, { mode: events.length > 0 ? "restore" : "create" });
 }
 
 const failures = [];
@@ -55,7 +65,7 @@ const meta = { version: SESSION_FORMAT_VERSION, id, createdAt: Date.now(), cwd: 
 // Build the exact event log the plugin produces, using the real Session.
 // Order matters to the v4 lifecycle: `system/message` must sit inside an open
 // turn+step, while `user/message` (the tombstone's shape) needs neither.
-const session = Session.create(id, [], meta);
+const session = createSession(id, [], meta);
 session.append("turn/start", { turn: 1 });
 session.append("step/start", { turn: 1, step: 1 });
 session.append("system/message", { turn: 1, step: 1, message: createSystemMessage("persistence probe", "mcr-test") }, { surfaceOp: "append" });
@@ -97,7 +107,7 @@ check("replayed surface equals the live surface", JSON.stringify(storedSurface) 
 check("the deleted prompt is gone from the replayed surface", !storedSurface.includes(prompt.seq), storedSurface);
 
 // And the strongest statement: a Session rebuilt from disk derives the same history.
-const reopened = Session.create(id, stored.events, meta);
+const reopened = createSession(id, stored.events, meta);
 const derived = reopened.deriveMessages().map((message) => (message.content ?? []).filter((block) => block?.type === "text").map((block) => block.text).join(""));
 check("a reopened Session does not derive the deleted text", !derived.some((text) => text.includes("will be deleted")), derived);
 check("a reopened Session still derives the answer", derived.some((text) => text.includes("answer")), derived);
@@ -107,7 +117,7 @@ check("the tombstone carries the non-empty placeholder on disk", replaces[0]?.da
 // round-trips cleanly with action:"migrate" and originalAction:"deleteFrom".
 const migId = SessionId("session-mcr-migrate-persistence");
 const migMeta = { version: SESSION_FORMAT_VERSION, id: migId, createdAt: Date.now(), cwd: process.cwd(), isSeeded: false };
-const migSession = Session.create(migId, [], migMeta);
+const migSession = createSession(migId, [], migMeta);
 migSession.append("turn/start", { turn: 1 });
 const migPrompt = migSession.append("user/message", createUserMessage({ content: [{ type: "text", text: "old prompt" }], source: { kind: "user" } }), { surfaceOp: "append" });
 migSession.append("turn/end", { turn: 1, reason: { kind: "completed" } });
@@ -130,7 +140,7 @@ check("migrated tombstone round-trips with action:migrate", migRepair?.data?.sou
 // Verify a reroll replacement carrying the original user prompt round-trips cleanly.
 const rerollId = SessionId("session-mcr-reroll-persistence");
 const rerollMeta = { version: SESSION_FORMAT_VERSION, id: rerollId, createdAt: Date.now(), cwd: process.cwd(), isSeeded: false };
-const rerollSession = Session.create(rerollId, [], rerollMeta);
+const rerollSession = createSession(rerollId, [], rerollMeta);
 rerollSession.append("turn/start", { turn: 1 });
 rerollSession.append("step/start", { turn: 1, step: 1 });
 const rerollPrompt = rerollSession.append("user/message", createUserMessage({ content: [{ type: "text", text: "reroll prompt" }], source: { kind: "user" } }), { surfaceOp: "append" });
@@ -151,7 +161,7 @@ const rrReader = await backend.open(rerollId, "read");
 const rrStored = await rrReader.read();
 await rrReader.close();
 const rrNode = rrStored.events.find((e) => e.seq === rerolled.seq);
-const rrReopened = Session.create(rerollId, rrStored.events, rerollMeta);
+const rrReopened = createSession(rerollId, rrStored.events, rerollMeta);
 const rrDerived = rrReopened.deriveMessages().map((m) => (m.content ?? []).filter((b) => b?.type === "text").map((b) => b.text).join(""));
 check("reroll replacement round-trips with rerollPromptSeq", rrNode?.data?.source?.action === "reroll" && rrNode?.data?.source?.rerollPromptSeq === rerollPrompt.seq, rrNode?.data?.source);
 check("reopened rerolled Session keeps prompt and drops old reply", rrDerived.some((t) => t.includes("reroll prompt")) && !rrDerived.some((t) => t.includes("old reply")), rrDerived);
@@ -159,7 +169,7 @@ check("reopened rerolled Session keeps prompt and drops old reply", rrDerived.so
 // Verify linked recall (prompt + assistant reply) round-trips cleanly and stays gone on reopen.
 const linkedId = SessionId("session-mcr-linked-recall-persistence");
 const linkedMeta = { version: SESSION_FORMAT_VERSION, id: linkedId, createdAt: Date.now(), cwd: process.cwd(), isSeeded: false };
-const linkedSession = Session.create(linkedId, [], linkedMeta);
+const linkedSession = createSession(linkedId, [], linkedMeta);
 linkedSession.append("turn/start", { turn: 1 });
 linkedSession.append("step/start", { turn: 1, step: 1 });
 linkedSession.append("system/message", { turn: 1, step: 1, message: createSystemMessage("linked recall probe", "mcr-test") }, { surfaceOp: "append" });
@@ -181,16 +191,64 @@ await lrHandle.close();
 const lrReader = await backend.open(linkedId, "read");
 const lrStored = await lrReader.read();
 await lrReader.close();
-const lrReopened = Session.create(linkedId, lrStored.events, linkedMeta);
+const lrReopened = createSession(linkedId, lrStored.events, linkedMeta);
 const lrDerived = lrReopened.deriveMessages().map((m) => (m.content ?? []).filter((b) => b?.type === "text").map((b) => b.text).join(""));
 check("reopened linked-recall Session drops both prompt and reply", !lrDerived.some((t) => t.includes("linked prompt")) && !lrDerived.some((t) => t.includes("linked reply")), lrDerived);
+
+// Verify in-place user & assistant edit (with preserved tool-call) round-trip cleanly through v4 JSONL persistence.
+const editId = SessionId("session-mcr-edit-persistence");
+const editMeta = { version: SESSION_FORMAT_VERSION, id: editId, createdAt: Date.now(), cwd: process.cwd(), isSeeded: false };
+const editSession = createSession(editId, [], editMeta);
+editSession.append("turn/start", { turn: 1 });
+editSession.append("step/start", { turn: 1, step: 1 });
+editSession.append("system/message", { turn: 1, step: 1, message: createSystemMessage("edit probe", "mcr-test") }, { surfaceOp: "append" });
+const editPrompt = editSession.append("user/message", createUserMessage({ content: [{ type: "text", text: "original prompt" }], source: { kind: "user" } }), { surfaceOp: "append" });
+const editStepCall = editSession.append("assistant/message", {
+	turn: 1,
+	step: 1,
+	message: createAssistantMessage({
+		content: [{ type: "text", text: "original thinking" }, { type: "tool-call", id: "call-edit-1", name: "demo", arguments: "{}" }],
+		source: { provider: "p", model: "m" },
+	}),
+	stream: [],
+}, { surfaceOp: "append" });
+editSession.append("tool/call", {
+	turn: 1,
+	step: 1,
+	callId: "call-edit-1",
+	name: "demo",
+	arguments: "{}",
+});
+editSession.append("tool/result", {
+	turn: 1,
+	step: 1,
+	message: createToolResultMessage({ callId: "call-edit-1", content: [{ type: "text", text: "tool out" }], isError: false }),
+}, { surfaceOp: "append", sourceEventSeqs: [editStepCall.seq] });
+editSession.append("step/end", { turn: 1, step: 1 });
+editSession.append("turn/end", { turn: 1, reason: { kind: "completed" } });
+
+applyRecall(editSession, { action: "edit", seq: editPrompt.seq, text: "edited prompt text" });
+applyRecall(editSession, { action: "edit", seq: editStepCall.seq, text: "edited thinking text" });
+const edHandle = await backend.create(editMeta);
+await edHandle.append(editSession.snapshotEvents());
+await edHandle.flush();
+await edHandle.close();
+const edReader = await backend.open(editId, "read");
+const edStored = await edReader.read();
+await edReader.close();
+const edReopened = createSession(editId, edStored.events, editMeta);
+const edRewritten = rewriteAssistantEditMessages(edReopened.deriveMessages());
+const edAssistant = edRewritten.messages.find((m) => m.role === "assistant");
+check("edit surface replays identically after disk round-trip", JSON.stringify(foldSurface(edStored.events).nodes) === JSON.stringify([...editSession.surface.nodes]));
+check("reopened Session derives edited user prompt and drops original prompt", edReopened.deriveMessages().some((m) => m.role === "user" && m.content.some((b) => b.text === "edited prompt text")) && !edReopened.deriveMessages().some((m) => m.content.some((b) => b.text === "original prompt")));
+check("reopened assistant edit rewrites back to assistant with preserved tool-call", edAssistant !== undefined && edAssistant.content.some((b) => b.type === "text" && b.text === "edited thinking text") && edAssistant.content.some((b) => b.type === "tool-call" && b.id === "call-edit-1"), edAssistant);
 
 // The root cause, pinned: the durable format refuses `kind: "plugin"`, and a
 // refusing encoder fails the whole batch — the event stays in memory, renders,
 // and disappears on restart. This is what the v0.1.2 tombstone looked like.
 const legacyId = SessionId("session-mcr-legacy-source");
 const legacyMeta = { version: SESSION_FORMAT_VERSION, id: legacyId, createdAt: Date.now(), cwd: process.cwd(), isSeeded: false };
-const legacy = Session.create(legacyId, [], legacyMeta);
+const legacy = createSession(legacyId, [], legacyMeta);
 legacy.append("turn/start", { turn: 1 });
 const legacyPrompt = legacy.append("user/message", createUserMessage({ content: [{ type: "text", text: "legacy" }], source: { kind: "user" } }), { surfaceOp: "append" });
 legacy.append("user/message", createUserMessage({ content: [], source: { kind: "plugin", plugin: "message-recall", action: "delete" } }), { surfaceOp: { op: "replace", startSeq: legacyPrompt.seq, endSeq: legacyPrompt.seq }, sourceEventSeqs: [legacyPrompt.seq] });

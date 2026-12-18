@@ -342,21 +342,22 @@ check("user row decorated", toolsOf(userRow) !== null);
 check("assistant row decorated", toolsOf(answerRow) !== null);
 check("tool row decorated", toolsOf(toolRow) !== null);
 check("turn-tail row left alone (no durable message)", toolsOf(tailRow) === null);
-check("user cluster = 撤回/删除/删此后", btnsOf(userRow).map((node) => node.textContent).join("|") === "撤回|删除|删此后", btnsOf(userRow).map((node) => node.textContent));
-check("user recall with reply shows linked tooltip", btnsOf(userRow)[0].title.includes("及其 AI 回复"), btnsOf(userRow)[0].title);
-check("user recall without reply shows single tooltip", btnsOf(laterRow)[0].title === "撤回这条消息并回填到输入框", btnsOf(laterRow)[0].title);
-check("assistant cluster = 重roll/删除/删此后 with separator", btnsOf(answerRow).map((node) => node.textContent).join("|") === "重roll|删除|删此后" && toolsOf(answerRow)?.querySelectorAll(".dsh-mcr-sep").length === 1, btnsOf(answerRow).map((node) => node.textContent));
+check("user cluster = 编辑/撤回/删除/删此后", btnsOf(userRow).map((node) => node.textContent).join("|") === "编辑|撤回|删除|删此后", btnsOf(userRow).map((node) => node.textContent));
+check("user recall with reply shows linked tooltip", btnsOf(userRow).find((b) => b.dataset.action === "recall").title.includes("及其 AI 回复"), btnsOf(userRow).find((b) => b.dataset.action === "recall")?.title);
+check("user recall without reply shows single tooltip", btnsOf(laterRow).find((b) => b.dataset.action === "recall").title === "撤回这条消息并回填到输入框", btnsOf(laterRow).find((b) => b.dataset.action === "recall")?.title);
+check("assistant cluster = 编辑/重roll/删除/删此后 with separator", btnsOf(answerRow).map((node) => node.textContent).join("|") === "编辑|重roll|删除|删此后" && toolsOf(answerRow)?.querySelectorAll(".dsh-mcr-sep").length === 1, btnsOf(answerRow).map((node) => node.textContent));
+check("tool row has no edit button", btnsOf(toolRow).map((node) => node.textContent).join("|") === "重roll|删除|删此后", btnsOf(toolRow).map((node) => node.textContent));
 check("row marked position:relative", userRow.style.position === "relative");
 
 console.log("== recall ==");
-btnsOf(userRow)[0].click();
+btnsOf(userRow).find((b) => b.dataset.action === "recall").click();
 await flush();
 check("POST /dsh-message-recall recall seq 2", calls.at(-1)?.path === "/dsh-message-recall" && calls.at(-1).body.action === "recall" && calls.at(-1).body.seq === 2 && calls.at(-1).body.sessionId === "session-x" && calls.at(-1).credentials === "same-origin", calls.at(-1));
 check("recalled text went back to the composer", inputActions.drafts.at(-1) === "把这条撤回", inputActions.drafts);
 check("cluster unpinned after the call", toolsOf(userRow).dataset.pinned === undefined);
 
 console.log("== delete arms, then fires ==");
-const deleteButton = btnsOf(answerRow)[1];
+const deleteButton = btnsOf(answerRow).find((b) => b.dataset.action === "delete");
 deleteButton.click();
 check("first click only armed (no request)", calls.at(-1).body.action === "recall", calls.at(-1));
 check("button relabelled to the confirm hint", deleteButton.textContent === "确认删除", deleteButton.textContent);
@@ -365,21 +366,21 @@ await flush();
 check("second click deleted the answer", calls.at(-1).body.action === "delete" && calls.at(-1).body.seq === 3, calls.at(-1));
 check("label restored after firing", deleteButton.textContent === "删除", deleteButton.textContent);
 
-const onward = btnsOf(answerRow)[2];
+const onward = btnsOf(answerRow).find((b) => b.dataset.action === "deleteFrom");
 onward.click();
 onward.click();
 await flush();
 check("删此后 maps to deleteFrom", calls.at(-1).body.action === "deleteFrom", calls.at(-1));
 
 console.log("== tool row ==");
-btnsOf(toolRow)[1].click();
-btnsOf(toolRow)[1].click();
+btnsOf(toolRow).find((b) => b.dataset.action === "delete").click();
+btnsOf(toolRow).find((b) => b.dataset.action === "delete").click();
 await flush();
 check("tool row resolved its own seq", calls.at(-1).body.seq === 4, calls.at(-1));
 
 console.log("== error mapping ==");
 globalThis.fetch = async () => ({ ok: false, status: 423, json: async () => ({ ok: false, error: { code: "AGENT_BUSY", message: "busy" } }) });
-btnsOf(userRow)[0].click();
+btnsOf(userRow).find((b) => b.dataset.action === "recall").click();
 await flush();
 check("server error code becomes localized copy", userRow.querySelector(":scope > .dsh-mcr-error")?.textContent.includes("任务正在运行"), userRow.querySelector(":scope > .dsh-mcr-error")?.textContent);
 globalThis.fetch = async (path, init) => {
@@ -563,13 +564,13 @@ check("removed list round-trips", roundTrip.length === 1 && roundTrip[0].removed
 console.log("== a locale switch relabels the clusters ==");
 activeLocale = "en-US";
 mount();
-check("user cluster now reads English", btnsOf(userRow).map((node) => node.textContent).join("|") === "Recall|Delete|Trim", btnsOf(userRow).map((node) => node.textContent));
-check("English user recall with reply updates tooltip", btnsOf(userRow)[0].title.includes("AI reply"), btnsOf(userRow)[0].title);
-check("assistant cluster now reads English", btnsOf(answerRow).map((node) => node.textContent).join("|") === "Reroll|Delete|Trim", btnsOf(answerRow).map((node) => node.textContent));
+check("user cluster now reads English", btnsOf(userRow).map((node) => node.textContent).join("|") === "Edit|Recall|Delete|Trim", btnsOf(userRow).map((node) => node.textContent));
+check("English user recall with reply updates tooltip", btnsOf(userRow).find((b) => b.dataset.action === "recall").title.includes("AI reply"), btnsOf(userRow).find((b) => b.dataset.action === "recall")?.title);
+check("assistant cluster now reads English", btnsOf(answerRow).map((node) => node.textContent).join("|") === "Edit|Reroll|Delete|Trim", btnsOf(answerRow).map((node) => node.textContent));
 check("cluster was rebuilt, not left in Chinese", toolsOf(userRow)?.dataset.sig.endsWith(":en") === true, toolsOf(userRow)?.dataset.sig);
 activeLocale = "zh-CN";
 mount();
-check("switching back relabels to Chinese", btnsOf(userRow)[0].textContent === "撤回", btnsOf(userRow)[0].textContent);
+check("switching back relabels to Chinese", btnsOf(userRow)[0].textContent === "编辑" && btnsOf(userRow)[1].textContent === "撤回", btnsOf(userRow).map((n) => n.textContent));
 
 console.log("== a repeat apply must not double-register ==");
 const seatsBefore = registered.slots.length;
@@ -668,12 +669,13 @@ console.log("== buttons are disabled while RPC is in flight ==");
 	});
 	mount();
 	const btns = btnsOf(userRow);
-	btns[0].click();
+	const recallBtn = btns.find((b) => b.dataset.action === "recall");
+	recallBtn.click();
 	check("buttons disabled during in-flight RPC", btns.every((b) => b.disabled === true), btns.map((b) => b.disabled));
-	check("active button carries busy marker", btns[0].dataset.busy === "true", btns[0].dataset);
+	check("active button carries busy marker", recallBtn.dataset.busy === "true", recallBtn.dataset);
 	resolveRpc();
 	await flush();
-	check("buttons re-enabled after RPC settles", btns.every((b) => b.disabled === false) && btns[0].dataset.busy === undefined, btns.map((b) => b.disabled));
+	check("buttons re-enabled after RPC settles", btns.every((b) => b.disabled === false) && recallBtn.dataset.busy === undefined, btns.map((b) => b.disabled));
 	globalThis.fetch = async (path, init) => {
 		const body = JSON.parse(init.body);
 		calls.push({ path, body, credentials: init.credentials });
@@ -727,7 +729,7 @@ console.log("== reroll UI: latest direct, middle armed, prompt stays visible =="
 	// First mount: r-u1 (200) is the last visible user prompt; r-a1 (201) and r-a2 (205) are after 200 -> direct reroll.
 	// Meanwhile answerRow (seq 3) is before r-u1 (200) -> middle turn, armed reroll.
 	mount();
-	const midRerollBtn = btnsOf(answerRow)[0];
+	const midRerollBtn = btnsOf(answerRow).find((b) => b.dataset.action === "reroll");
 	const callsBeforeMid = calls.length;
 	midRerollBtn.click();
 	check("middle-turn reroll arms on first click", calls.length === callsBeforeMid && midRerollBtn.textContent === "确认重roll", { calls: calls.length, text: midRerollBtn.textContent });
@@ -735,7 +737,7 @@ console.log("== reroll UI: latest direct, middle armed, prompt stays visible =="
 	await flush();
 	check("middle-turn reroll fires on second click", calls.at(-1)?.body.action === "reroll" && calls.at(-1)?.body.seq === 3, calls.at(-1));
 
-	const latestRerollBtn = btnsOf(rAns2)[0];
+	const latestRerollBtn = btnsOf(rAns2).find((b) => b.dataset.action === "reroll");
 	latestRerollBtn.click();
 	await flush();
 	check("latest-turn reroll fires directly on single click", calls.at(-1)?.body.action === "reroll" && calls.at(-1)?.body.seq === 205, calls.at(-1));
@@ -791,6 +793,79 @@ console.log("== reroll UI: latest direct, middle armed, prompt stays visible =="
 
 	eventWindow.entries = [];
 	mount();
+}
+
+console.log("== edit UI: inline editor, overlay, continuous edit & cleanup ==");
+{
+	const origUserBubble = new El("div");
+	origUserBubble.textContent = "把这条撤回";
+	userRow.appendChild(origUserBubble);
+	const origAnsBubble = new El("div");
+	origAnsBubble.textContent = "原来的AI回复";
+	answerRow.appendChild(origAnsBubble);
+	chatNodes.set("k-answer", { key: "k-answer", kind: "assistant-step", anchorSeq: 3, data: { finalNode: { seq: 3, messageId: "m-3", blocks: [{ kind: "text", text: "原来的AI回复" }] } } });
+	mount();
+
+	// 1. Open inline editor on userRow, test Cancel restores row
+	btnsOf(userRow).find((b) => b.dataset.action === "edit").click();
+	const uEditor = userRow.querySelector(":scope > .dsh-mcr-editor");
+	const uTextarea = uEditor?.querySelector(".dsh-mcr-textarea");
+	check("edit opens inline editor prefilled with prompt text", uEditor !== null && uTextarea?.value === "把这条撤回" && userRow.dataset.mcrEditing === "1" && origUserBubble.hidden === true, { editor: uEditor !== null, val: uTextarea?.value });
+	uEditor.querySelector(`[data-editor-action="cancel"]`).click();
+	mount();
+	check("cancel closes editor and restores original child", userRow.querySelector(":scope > .dsh-mcr-editor") === null && userRow.dataset.mcrEditing === undefined && origUserBubble.hidden === false);
+
+	// 2. Open inline editor on 0.3 assistant-step (with `blocks`), change text and Save via RPC
+	btnsOf(answerRow).find((b) => b.dataset.action === "edit").click();
+	const aEditor = answerRow.querySelector(":scope > .dsh-mcr-editor");
+	const aTextarea = aEditor?.querySelector(".dsh-mcr-textarea");
+	check("assistant-step editor prefills text from 0.3 finalNode.blocks", aTextarea?.value === "原来的AI回复", aTextarea?.value);
+	aTextarea.value = "改写后的AI回复";
+	aEditor.querySelector(`[data-editor-action="save"]`).click();
+	await flush();
+	check("save posts action:edit with seq and edited text", calls.at(-1)?.body.action === "edit" && calls.at(-1)?.body.seq === 3 && calls.at(-1)?.body.text === "改写后的AI回复", calls.at(-1));
+
+	// 3. Rendered edited overlay from durable window, ignored by tombstonesOf/shadowRanges
+	const editEv = (seq, editedSeq, targetKind, text) => ({
+		type: "event",
+		event: {
+			seq,
+			type: "user/message",
+			surfaceOp: { op: "replace", startSeq: editedSeq, endSeq: editedSeq },
+			data: { content: [{ type: "text", text }], source: { kind: "user", producer: "message-recall", action: "edit", targetKind, editedSeq, preview: text, truncated: false } },
+		},
+	});
+	eventWindow.entries = [
+		editEv(300, 2, "user", "第一版编辑提问"),
+		editEv(301, 2, "user", "最终编辑提问"),
+		editEv(302, 3, "assistant", "改写后的AI回复"),
+	];
+	check("edits are not treated as hiding tombstones", api.tombstonesOf(eventWindow).length === 0 && api.editsOf(eventWindow).size === 2);
+	mount();
+	const userOverlay = userRow.querySelector(":scope > .dsh-mcr-edited");
+	const ansOverlay = answerRow.querySelector(":scope > .dsh-mcr-edited");
+	check("edited rows remain visible and show latest edited text with badge", userRow.hidden === false && answerRow.hidden === false && userOverlay?.textContent.includes("最终编辑提问") && userOverlay?.textContent.includes("已编辑") && ansOverlay?.textContent.includes("改写后的AI回复"), { userText: userOverlay?.textContent, ansText: ansOverlay?.textContent });
+	check("original DOM children are hidden while edited overlay is active", origUserBubble.hidden === true && origAnsBubble.hidden === true);
+
+	// Re-editing an already-edited row prefills the latest edited text
+	btnsOf(userRow).find((b) => b.dataset.action === "edit").click();
+	check("re-edit prefills latest edited text", userRow.querySelector(".dsh-mcr-textarea")?.value === "最终编辑提问", userRow.querySelector(".dsh-mcr-textarea")?.value);
+	userRow.querySelector(`[data-editor-action="cancel"]`).click();
+
+	// Deleting an edited row hides the row + edited overlay cleanly
+	eventWindow.entries = [
+		...eventWindow.entries,
+		tombstone(305, { action: "delete", removed: [3, 302], kinds: ["assistant"], turn: 1, preview: "", truncated: false }),
+	];
+	mount();
+	check("deleted edited row hides row and drops edited overlay", answerRow.hidden === true && answerRow.querySelector(":scope > .dsh-mcr-edited") === null);
+
+	// Clearing everything restores original children
+	eventWindow.entries = [];
+	mount();
+	check("clearing edits restores original DOM children", userRow.querySelector(":scope > .dsh-mcr-edited") === null && origUserBubble.hidden === false && answerRow.hidden === false && origAnsBubble.hidden === false);
+	origUserBubble.remove();
+	origAnsBubble.remove();
 }
 
 console.log("== the declaration that the hiding depends on ==");

@@ -2,21 +2,22 @@
 
 # dsh-message-recall
 
-> **In short: let yourself Recall a prompt (together with its AI reply), Reroll an answer in place, Delete a single message, or Trim everything from a point onward in [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/dsh) — without forking a new session or having deleted messages come back after a restart.**
+> **In short: let yourself Edit any sent prompt or AI reply in place, Recall a prompt (together with its AI reply), Reroll an answer in place, Delete a single message, or Trim everything from a point onward in [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/dsh) — without forking a new session or having changes lost after a restart.**
 
 Right **underneath every prompt and AI reply** (always visible, no hovering required), you get a crisp pill toolbar:
 
 ```text
-Your prompt         [ ↩ Recall ]  |  [ 🗑 Delete ]  [ ✂ Trim ]
-AI reply / tool row [ ↻ Reroll ]  |  [ 🗑 Delete ]  [ ✂ Trim ]
+Your prompt         [ ✎ Edit ] [ ↩ Recall ]  |  [ 🗑 Delete ]  [ ✂ Trim ]
+AI reply / tool row [ ✎ Edit ] [ ↻ Reroll ]  |  [ 🗑 Delete ]  [ ✂ Trim ]   (tool rows omit Edit)
 ```
 
 ---
 
-## The Four Actions at a Glance
+## The Five Actions at a Glance
 
 | Button | Appears on | What happens when you click it | When to use |
 | --- | --- | --- | --- |
+| **✎ Edit** | Your prompts & AI text replies | Opens an inline editor in place (`Ctrl+Enter` to save) and updates the message text while preserving images/files/tool calls across both the model context and UI. | Fix a typo in your prompt or adjust an AI reply directly to steer the next turns. |
 | **↩ Recall** | Your prompts | **One click**: removes your prompt **together with its AI reply**, and drops your original text **back into the input box** so you can edit and resend. | Sent a typo, forgot context, and want both the question and answer gone cleanly. |
 | **↻ Reroll** | AI replies & tool rows | Keeps your prompt intact (including images/files) and **regenerates the answer in place**.<br>• **Latest reply**: 1 click to regenerate immediately<br>• **Earlier reply**: 2 clicks to confirm (trims later turns) | The model gave a weak answer or you switched models and want another take. |
 | **🗑 Delete** | Any message | **Two clicks to confirm**: deletes just that message.<br>(Deleting an AI reply with tool calls removes that step's tool results together so the next API call stays valid.) | Remove one unwanted message while keeping surrounding turns intact. |
@@ -43,12 +44,12 @@ dsh plugin --profile desktop add github:kyle123740/dsh-message-recall
 dsh plugin --profile web add @kyle123740/dsh-message-recall
 ```
 
-To pin `v0.3.1` specifically:
+To pin `v0.3.2` specifically:
 
 ```bash
-dsh plugin --profile desktop add @kyle123740/dsh-message-recall@0.3.1
+dsh plugin --profile desktop add @kyle123740/dsh-message-recall@0.3.2
 # or
-dsh plugin --profile desktop add github:kyle123740/dsh-message-recall#v0.3.1
+dsh plugin --profile desktop add github:kyle123740/dsh-message-recall#v0.3.2
 ```
 
 > ⚠️ **Check the scoped package name**: The bare npm package `dsh-message-recall` belongs to a different author's plugin ([Jipcon/DSH-plugins](https://github.com/Jipcon/DSH-plugins)) and is **unrelated** to this repository. This plugin is always scoped as **`@kyle123740/dsh-message-recall`** (`dsh plugin --profile desktop add @kyle123740/dsh-message-recall`).
@@ -59,7 +60,7 @@ Open **Settings → Plugins** in DSH and toggle on `message-recall` (`@kyle12374
 
 ### Step 3: Restart DSH
 
-Restart DSH Desktop (or restart the target profile and reload the page), and hover buttons will appear on every message.
+Restart DSH Desktop (or restart the target profile and reload the page), and the action buttons will appear right underneath every prompt and AI reply.
 
 ### Update & Uninstall
 
@@ -80,7 +81,7 @@ Uninstalling is non-destructive: session files remain intact and previously hidd
 | Item | Details |
 | --- | --- |
 | **Supported range** | DSH `0.1.7`, `0.2.x`, `0.3.x` (Node `>=22.19`) |
-| **Tested on** | **DSH Desktop `0.3.0-rc.1`**, **`0.2.2-rc.5`**, as well as `0.2.1` / `0.2.0` / `0.1.7` |
+| **Tested on** | **DSH Desktop `0.3.0-rc.2`**, `0.3.0-rc.1`, **`0.2.2-rc.5`**, as well as `0.2.1` / `0.2.0` / `0.1.7` |
 | **Check your version** | Run `dsh --version` |
 
 ---
@@ -95,7 +96,7 @@ Uninstalling is non-destructive: session files remain intact and previously hidd
 </details>
 
 <details>
-<summary><b>2. Why don't the buttons appear when I hover?</b></summary>
+<summary><b>2. Why don't the buttons appear underneath messages?</b></summary>
 
 Common causes:
 1. **The Agent is currently running**: buttons hide while a response or tool call is in flight to prevent race conditions;
@@ -154,8 +155,8 @@ No configuration is needed out of the box. If you want `Recall` to leave the AI 
 POST /dsh-message-recall
 Content-Type: application/json
 
-{ "sessionId": "session-…", "action": "recall" | "delete" | "deleteFrom" | "reroll", "seq": 42 }
-// Or use "messageId" instead of "seq"; optional boolean "includeReply" for action:"recall"
+{ "sessionId": "session-…", "action": "recall" | "delete" | "deleteFrom" | "reroll" | "edit", "seq": 42 }
+// Or use "messageId" instead of "seq"; optional boolean "includeReply" for action:"recall"; string "text" for action:"edit"
 // Diagnostic / migration: { "sessionId": "session-…", "action": "inspect" | "migrate" }
 ```
 

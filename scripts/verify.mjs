@@ -1,20 +1,32 @@
 import { readFileSync } from "node:fs";
 import { Readable } from "node:stream";
-import { SessionId } from "@deepseek-ai/dsh-session";
-import { createAssistantMessage, createSystemMessage, createToolResultMessage, createUserMessage } from "@deepseek-ai/dsh-llm";
-import { apply, applyRecall, foldSurfaceNodes, guardBlankUserMessages, handleRecallRequest, isAllowedOrigin, isBlankContent, isLegacyTombstone, isRerollCarrier, isRerollWakeMessage, migrateLegacyTombstones, PLACEHOLDER_TEXT, REROLL_WAKE_ACTION, rewriteRerollWakeMessages } from "../lib/main.js";
+import * as dshLlm from "@deepseek-ai/dsh-llm";
+import * as sessMod from "@deepseek-ai/dsh-session";
+import { apply, applyRecall, foldSurfaceNodes, guardBlankUserMessages, handleRecallRequest, isAllowedOrigin, isAssistantEditCarrier, isAssistantEditMessage, isBlankContent, isEditCarrier, isLegacyTombstone, isRerollCarrier, isRerollWakeMessage, isUserEditCarrier, migrateLegacyTombstones, PLACEHOLDER_TEXT, REROLL_WAKE_ACTION, rewriteAssistantEditMessages, rewriteRerollWakeMessages } from "../lib/main.js";
+
+const { SessionId } = sessMod;
+const { createAssistantMessage, createSystemMessage, createToolResultMessage, createUserMessage } = dshLlm;
 
 let Session;
 let foldSurface;
+let ArraySessionData;
 try {
 	const storeMod = await import("@deepseek-ai/dsh-session-store");
 	Session = storeMod.Session;
 	foldSurface = storeMod.foldSurface;
 } catch {}
-if (!Session || !foldSurface) {
-	const sessMod = await import("@deepseek-ai/dsh-session");
-	Session ??= sessMod.Session;
-	foldSurface ??= sessMod.foldSurface;
+try {
+	ArraySessionData = (await import("@deepseek-ai/dsh-session-data")).ArraySessionData;
+} catch {}
+Session ??= sessMod.Session;
+foldSurface ??= sessMod.foldSurface;
+const SESSION_VERSION = sessMod.SESSION_FORMAT_VERSION ?? 4;
+
+function createSession(id, events = [], meta) {
+	if (typeof Session.create === "function") return Session.create(id, events, meta);
+	const header = meta ?? { version: SESSION_VERSION, id, createdAt: Date.now(), cwd: process.cwd(), isSeeded: false };
+	const data = new ArraySessionData({ header, events: [...events], inheritedEventCount: 0 }, undefined);
+	return Session.fromData(data, { mode: events.length > 0 ? "restore" : "create" });
 }
 
 /** Minimal assertion helper: collect failures, print a summary, exit non-zero. */
@@ -50,7 +62,7 @@ function prose(messages) {
  *   answer | T2: prompt + answer.
  */
 function buildSession() {
-	const session = Session.create(SessionId("session-verify"));
+	const session = createSession(SessionId("session-verify"));
 	session.append("system/message", { turn: 0, step: 0, message: createSystemMessage("你是助手。", "verify") }, { surfaceOp: "append" });
 
 	session.append("turn/start", { turn: 1 });
@@ -182,7 +194,7 @@ for (const candidate of [session, step.session, up.session, single.session, tail
 		live: [...candidate.surface.nodes],
 	});
 	try {
-		const reopened = Session.create(SessionId("session-reopen"), events);
+		const reopened = createSession(SessionId("session-reopen"), events);
 		reopened.deriveMessages();
 		check(`reopen + derive (${candidate.id})`, true);
 	} catch (error) {
@@ -268,7 +280,7 @@ function buildLegacyWorld() {
 	check("the repair keeps the legacy removed list", JSON.stringify(repair.data.source.removed) === JSON.stringify([w.victim.seq]), repair.data.source);
 	check("the deleted text stays out of the model history", !prose(w.session.deriveMessages()).includes("旧版删掉的提问"));
 	check("migrate is idempotent", migrateLegacyTombstones(w.session) === 0);
-	const reopened = Session.create(SessionId("session-legacy-replay"), w.session.snapshotEvents());
+	const reopened = createSession(SessionId("session-legacy-replay"), w.session.snapshotEvents());
 	check("replay lands on the same surface", JSON.stringify([...reopened.surface.nodes]) === JSON.stringify([...w.session.surface.nodes]), [...reopened.surface.nodes]);
 	check("replayed history carries no empty user message", reopened.deriveMessages().every((message) => message.content.length > 0));
 }
@@ -653,7 +665,7 @@ console.log("== recall with reply: opt-out, steering boundary, deleted-step, rer
 	check("prompt without reply removes only itself", rPending.removed.length === 1 && rPending.removed[0] === pending.seq, rPending.removed);
 
 	// 3. steering user message inside the same turn stops the linked recall
-	const st = Session.create(SessionId("session-steering"));
+	const st = createSession(SessionId("session-steering"));
 	st.append("system/message", { turn: 0, step: 0, message: createSystemMessage("sys", "verify") }, { surfaceOp: "append" });
 	st.append("turn/start", { turn: 1 });
 	const p1 = st.append("user/message", createUserMessage({ content: [{ type: "text", text: "原始问题" }], source: { kind: "user" } }), { surfaceOp: "append" });
@@ -713,6 +725,122 @@ console.log("== recall with reply: opt-out, steering boundary, deleted-step, rer
 	check("handleRecallRequest honors config recallWithReply:false default", cfgOffRes.status === 200 && JSON.parse(cfgOffRes.body).value.removed.length === 1 && prose(cfgOff.session.deriveMessages()).includes("第一条最终回答"), cfgOffRes.body);
 }
 
+console.log("== edit: user prompts & AI replies in place ==");
+{
+	// 1. Edit user prompt preserving image block & consecutive edit
+	const uw = createSession(SessionId("session-edit-user"));
+	uw.append("system/message", { turn: 0, step: 0, message: createSystemMessage("sys", "verify") }, { surfaceOp: "append" });
+	uw.append("turn/start", { turn: 1 });
+	const uImg = uw.append("user/message", createUserMessage({
+		content: [{ type: "image", attachment: { id: "att-1", name: "a.png", mimeType: "image/png" } }, { type: "text", text: "旧提问" }],
+		source: { kind: "user" },
+	}), { surfaceOp: "append" });
+	const a1 = uw.append("assistant/message", {
+		turn: 1,
+		step: 1,
+		message: createAssistantMessage({ content: [{ type: "text", text: "旧回答" }], source: { provider: "p", model: "m" } }),
+		stream: [],
+	}, { surfaceOp: "append" });
+	uw.append("turn/end", { turn: 1, reason: { kind: "completed" } });
+
+	const e1 = applyRecall(uw, { action: "edit", seq: uImg.seq, text: "改后的提问" });
+	const e1Event = uw.snapshotEvents().find((ev) => ev.seq === e1.seq);
+	check("user edit returns targetKind=user and preserves editedSeq", e1.action === "edit" && e1.targetKind === "user" && e1.editedSeq === uImg.seq, e1);
+	check("isEditCarrier / isUserEditCarrier recognise it", isEditCarrier(e1Event) && isUserEditCarrier(e1Event) && !isAssistantEditCarrier(e1Event));
+	const u1Derived = uw.deriveMessages();
+	check("derived user message uses edited text and keeps image block", prose(u1Derived).includes("改后的提问") && !prose(u1Derived).includes("旧提问") && u1Derived[1].content.some((b) => b.type === "image"), u1Derived[1]);
+
+	// Consecutive edit using original seq still locates the carrier
+	const e2 = applyRecall(uw, { action: "edit", seq: uImg.seq, text: "二次修改提问" });
+	check("consecutive user edit keeps original editedSeq", e2.editedSeq === uImg.seq && prose(uw.deriveMessages()).includes("二次修改提问") && !prose(uw.deriveMessages()).includes("改后的提问"), e2);
+
+	// Reroll after editing user prompt uses edited text + preserves editedSeq
+	const rrAfterEdit = applyRecall(uw, { action: "reroll", seq: a1.seq });
+	check("reroll after user edit uses edited prompt and preserves original seq", rrAfterEdit.rerollPromptSeq === uImg.seq && prose(uw.deriveMessages()).includes("二次修改提问") && !prose(uw.deriveMessages()).includes("旧回答"), rrAfterEdit);
+
+	// Edit after reroll updates prompt again and preserves rerollPromptSeq
+	const eAfterReroll = applyRecall(uw, { action: "edit", seq: uImg.seq, text: "重roll后再编辑" });
+	check("edit after reroll preserves editedSeq and rerollPromptSeq", eAfterReroll.editedSeq === uImg.seq && uw.snapshotEvents().find((ev) => ev.seq === eAfterReroll.seq)?.data?.source?.rerollPromptSeq === uImg.seq && prose(uw.deriveMessages()).includes("重roll后再编辑"), eAfterReroll);
+
+	// 2. Edit AI reply (including step with tool-call + tool/result pairing)
+	const aw = buildSession();
+	const ae1 = applyRecall(aw.session, { action: "edit", messageId: String(aw.stepCall.data.message.id), text: "修改后的工具前思考说明" });
+	const ae1Event = aw.session.snapshotEvents().find((ev) => ev.seq === ae1.seq);
+	check("assistant edit by messageId preserves editedSeq and tool-call blocks", ae1.action === "edit" && ae1.targetKind === "assistant" && ae1.editedSeq === aw.stepCall.seq && isAssistantEditCarrier(ae1Event) && ae1Event.data.source.preservedBlocks?.some((b) => b.type === "tool-call" && b.id === "call-1"), ae1Event?.data?.source);
+
+	const derivedWithEdit = aw.session.deriveMessages();
+	check("derived surface carries assistant-edit carrier with new text", derivedWithEdit.some((m) => isAssistantEditMessage(m)) && prose(derivedWithEdit).includes("修改后的工具前思考说明") && !prose(derivedWithEdit).includes("第一条最终回答") === false, derivedWithEdit);
+
+	const rewritten = rewriteAssistantEditMessages(derivedWithEdit);
+	const rewrittenAssistant = rewritten.messages.find((m) => m.role === "assistant" && m.content.some((b) => b.type === "text" && b.text === "修改后的工具前思考说明"));
+	check("rewriteAssistantEditMessages converts carrier to role:assistant with preserved tool-call", rewritten.count === 1 && rewrittenAssistant !== undefined && rewrittenAssistant.content.some((b) => b.type === "tool-call" && b.id === "call-1") && rewrittenAssistant.source.provider === "p" && rewrittenAssistant.source.model === "m", rewrittenAssistant);
+
+	// Consecutive edit on the same assistant message
+	const ae2 = applyRecall(aw.session, { action: "edit", seq: aw.stepCall.seq, text: "第二次修改AI步骤" });
+	const rewritten2 = rewriteAssistantEditMessages(aw.session.deriveMessages());
+	check("consecutive assistant edit keeps editedSeq and tool-call", ae2.editedSeq === aw.stepCall.seq && rewritten2.messages.some((m) => m.role === "assistant" && m.content.some((b) => b.type === "text" && b.text === "第二次修改AI步骤") && m.content.some((b) => b.type === "tool-call")), ae2);
+
+	// Deleting an edited assistant step still resolves its tool/result pair and removes original editedSeq
+	const delEditedStep = applyRecall(aw.session, { action: "delete", seq: aw.stepCall.seq });
+	check("delete on edited step removes carrier, tool/result, and original stepCall seq", delEditedStep.removed.includes(aw.stepCall.seq) && delEditedStep.removed.includes(aw.tool.seq) && delEditedStep.removed.includes(ae2.seq) && !prose(aw.session.deriveMessages()).includes("第二次修改AI步骤") && !prose(aw.session.deriveMessages()).includes("工具结果正文"), delEditedStep.removed);
+
+	// 3. Edit final answer then linked recall on original user prompt removes both
+	const lw = buildSession();
+	applyRecall(lw.session, { action: "edit", seq: lw.answer.seq, text: "改过的最终回答" });
+	const rEditedTurn = applyRecall(lw.session, { action: "recall", seq: lw.first.seq });
+	const lwProse = prose(lw.session.deriveMessages());
+	check("linked recall after editing assistant reply removes prompt, step, and edited reply", rEditedTurn.removed.includes(lw.first.seq) && rEditedTurn.removed.includes(lw.answer.seq) && !lwProse.includes("第一条提问") && !lwProse.includes("改过的最终回答"), { removed: rEditedTurn.removed, lwProse });
+
+	// 4. Recall cannot target an assistant-edit carrier
+	const rwGuard = buildSession();
+	applyRecall(rwGuard.session, { action: "edit", seq: rwGuard.answer.seq, text: "改过的回复" });
+	expectThrow("recall rejects edited assistant carrier", () => applyRecall(rwGuard.session, { action: "recall", seq: rwGuard.answer.seq }), "NOT_A_USER_MESSAGE");
+	expectThrow("edit rejects system prompt", () => applyRecall(rwGuard.session, { action: "edit", seq: rwGuard.session.surface.nodes[0], text: "hack" }), "NOT_DELETABLE");
+	expectThrow("edit rejects tool/result", () => applyRecall(rwGuard.session, { action: "edit", seq: rwGuard.tool.seq, text: "hack" }), "NOT_EDITABLE");
+	expectThrow("edit rejects blank text without attachments", () => applyRecall(rwGuard.session, { action: "edit", seq: rwGuard.first.seq, text: "" }), "INVALID_REQUEST");
+	expectThrow("edit rejects blank assistant text", () => applyRecall(rwGuard.session, { action: "edit", seq: rwGuard.answer.seq, text: "   " }), "INVALID_REQUEST");
+
+	// 5. llm/stream listener rewrites frozen AgentLoop request and preserves markAgentLoopRequest
+	const streamListeners = [];
+	const llmStub = {
+		streamCalls: [],
+		stream(opts) {
+			this.streamCalls.push(opts);
+			if (!opts.messages.some((m) => isAssistantEditMessage(m))) return ["ok-chunk"];
+			return streamListeners[0].listener.call(this, opts, () => ["fallback"]);
+		},
+	};
+	apply({
+		get: (n) => (n === "llm" ? llmStub : undefined),
+		effect: () => {},
+		on: (event, listener, options) => {
+			if (event === "llm/stream") streamListeners.push({ listener, options });
+		},
+	});
+	const streamEntry = streamListeners.find((x) => x.options?.prepend === true);
+	check("apply registers prepended llm/stream listener", streamEntry !== undefined, streamListeners.length);
+	const frozenMessages = Object.freeze(rwGuard.session.deriveMessages().map((m) => Object.freeze(m)));
+	const frozenReq = Object.freeze({ provider: "p", model: "m", messages: frozenMessages });
+	dshLlm.markAgentLoopRequest?.(frozenReq);
+	const streamOut = streamEntry.listener.call(llmStub, frozenReq, () => ["next-direct"]);
+	const finalOpts = llmStub.streamCalls.at(-1);
+	check("llm/stream rewrites frozen options without throwing and keeps markAgentLoopRequest", Array.isArray(streamOut) && streamOut[0] === "ok-chunk" && finalOpts !== undefined && finalOpts.messages.some((m) => m.role === "assistant" && m.content.some((b) => b.text === "改过的回复")) && (!dshLlm.isAgentLoopRequest || dshLlm.isAgentLoopRequest(finalOpts) === true), finalOpts);
+
+	// 6. HTTP edit validation & round-trip
+	const hwEdit = buildSession();
+	const editAgent = { session: hwEdit.session, runMaintenance: async (task) => await task(new AbortController().signal) };
+	const editCtx = {
+		get: (n) => (n === "agents" ? { get: () => editAgent } : n === "sessions" ? { get: () => hwEdit.session, flush: async () => {} } : undefined),
+	};
+	const badEditRes = mockResponse();
+	await handleRecallRequest(editCtx, mockRequest({ sessionId: "session-verify", action: "edit", seq: hwEdit.answer.seq }), badEditRes);
+	check("HTTP edit without text answers 400 INVALID_REQUEST", badEditRes.status === 400 && JSON.parse(badEditRes.body).error.code === "INVALID_REQUEST", badEditRes);
+
+	const okEditRes = mockResponse();
+	await handleRecallRequest(editCtx, mockRequest({ sessionId: "session-verify", action: "edit", seq: hwEdit.answer.seq, text: "HTTP 编辑回复" }), okEditRes);
+	check("HTTP edit answers 200 and updates surface", okEditRes.status === 200 && JSON.parse(okEditRes.body).value.targetKind === "assistant" && prose(hwEdit.session.deriveMessages()).includes("HTTP 编辑回复"), okEditRes.body);
+}
+
 console.log("== package.json compatibility against dsh-app-boot ==");
 try {
 	const { evaluatePluginCompatibility } = await import("@deepseek-ai/dsh-app-boot");
@@ -720,6 +848,7 @@ try {
 	check("compatible with 0.1.7-rc.2", evaluatePluginCompatibility(manifest, {}, "0.1.7-rc.2") === undefined);
 	check("compatible with 0.2.2-rc.5", evaluatePluginCompatibility(manifest, {}, "0.2.2-rc.5") === undefined);
 	check("compatible with 0.3.0-rc.1", evaluatePluginCompatibility(manifest, {}, "0.3.0-rc.1") === undefined);
+	check("compatible with 0.3.0-rc.2", evaluatePluginCompatibility(manifest, {}, "0.3.0-rc.2") === undefined);
 	check("compatible with 0.3.0", evaluatePluginCompatibility(manifest, {}, "0.3.0") === undefined);
 	check("rejects 0.1.6", evaluatePluginCompatibility(manifest, {}, "0.1.6") !== undefined);
 	check("rejects 0.4.0-alpha.1", evaluatePluginCompatibility(manifest, {}, "0.4.0-alpha.1") !== undefined);

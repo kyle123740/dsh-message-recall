@@ -2,21 +2,22 @@
 
 # dsh-message-recall
 
-> **一句话介绍：让你在 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/dsh) 里像聊天软件一样随时「撤回提问」「让 AI 重答（重roll）」「删掉某条消息」或「截断后面的对话」，而且不用新建窗口、刷新重启也不会恢复。**
+> **一句话介绍：让你在 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/dsh) 里像聊天软件一样随时「修改已发送的提问和 AI 回复」「撤回提问」「让 AI 重答（重roll）」「删掉某条消息」或「截断后面的对话」，而且不用新建窗口、刷新重启也不会恢复。**
 
 把鼠标放到对话里的任意一条消息上（无需悬停查找），**每条消息与 AI 回复的正下方**都会直接固定显示一组清晰的胶囊按钮：
 
 ```text
-你的提问        [ ↩ 撤回 ]  |  [ 🗑 删除 ]  [ ✂ 删此后 ]
-AI 回复 / 工具  [ ↻ 重roll ] |  [ 🗑 删除 ]  [ ✂ 删此后 ]
+你的提问        [ ✎ 编辑 ] [ ↩ 撤回 ]  |  [ 🗑 删除 ]  [ ✂ 删此后 ]
+AI 回复 / 工具  [ ✎ 编辑 ] [ ↻ 重roll ] |  [ 🗑 删除 ]  [ ✂ 删此后 ]   (工具行不含编辑)
 ```
 
 ---
 
-## 四个按钮分别怎么用？
+## 五个按钮分别怎么用？
 
 | 按钮 | 在哪里点 | 点了会怎么样 | 常见使用场景 |
 | --- | --- | --- | --- |
+| **✎ 编辑** | 你的提问或 AI 的文字回复 | 在原位打开输入框，修改后点「保存」（或 `Ctrl+Enter`），直接替换该条内容（保留原有图片/附件/工具调用），模型上下文与界面同步更新且重启不丢失。 | 改错别字、微调刚发出去的提示词，或手动修正 AI 的回答以引导后续对话。 |
 | **↩ 撤回** | 你的提问 | **一键生效**：把你这条提问和它后面的 **AI 回复一起撤掉**，并把你原本打的字**自动放回输入框**，改几个字就能重发。 | 问错问题了、漏贴背景了，想顺手连答复一起撤回重问。 |
 | **↻ 重roll** | AI 的回复或工具行 | 不删你的提问（保留图片和文件），直接让 AI **原地重新生成回答**。<br>• **最后一条回复**：点 1 下直接重新生成<br>• **中间的历史回复**：点 2 下确认（会清理后面的对话） | AI 这轮没答好、换了新模型想再试一次，不用自己复制重发。 |
 | **🗑 删除** | 任意消息 | **点 2 下确认**：只删当前这一条消息。<br>（如果删的 AI 回复带工具调用，会连同那一步的工具结果一起删，防止下轮请求报错。） | 只想删掉某一条多余的提问或某一条回复，保留其他内容。 |
@@ -43,12 +44,12 @@ dsh plugin --profile desktop add github:kyle123740/dsh-message-recall
 dsh plugin --profile web add @kyle123740/dsh-message-recall
 ```
 
-如果你想固定安装 `v0.3.1` 版本：
+如果你想固定安装 `v0.3.2` 版本：
 
 ```bash
-dsh plugin --profile desktop add @kyle123740/dsh-message-recall@0.3.1
+dsh plugin --profile desktop add @kyle123740/dsh-message-recall@0.3.2
 # 或
-dsh plugin --profile desktop add github:kyle123740/dsh-message-recall#v0.3.1
+dsh plugin --profile desktop add github:kyle123740/dsh-message-recall#v0.3.2
 ```
 
 > ⚠️ **注意别装错包名**：npm 上有一个同名的无前缀包 `dsh-message-recall` 是其他作者的插件（[Jipcon/DSH-plugins](https://github.com/Jipcon/DSH-plugins)），与本项目**无关**。本插件全名始终带有作用域前缀 **`@kyle123740/dsh-message-recall`**（如果从 npm 安装，请务必确认安装这个全名：`dsh plugin --profile desktop add @kyle123740/dsh-message-recall`）。
@@ -59,7 +60,7 @@ dsh plugin --profile desktop add github:kyle123740/dsh-message-recall#v0.3.1
 
 ### 第三步：重启生效
 
-完全重启一次 DSH 桌面版（或重开对应 profile 并刷新网页），即可在每条消息右上角看到悬停按钮。
+完全重启一次 DSH 桌面版（或重开对应 profile 并刷新网页），即可在每条消息与 AI 回复的正下方看到固定的操作按钮。
 
 ### 更新与卸载
 
@@ -80,7 +81,7 @@ dsh plugin --profile desktop remove @kyle123740/dsh-message-recall
 | 项目 | 说明 |
 | --- | --- |
 | **兼容范围** | DSH `0.1.7`、`0.2.x`、`0.3.x`（Node `>=22.19`） |
-| **已实测通过** | **DSH 桌面版 `0.3.0-rc.1`**、**`0.2.2-rc.5`**，以及 `0.2.1` / `0.2.0` / `0.1.7` |
+| **已实测通过** | **DSH 桌面版 `0.3.0-rc.2`**、`0.3.0-rc.1`、**`0.2.2-rc.5`**，以及 `0.2.1` / `0.2.0` / `0.1.7` |
 | **查看本机版本** | 在终端执行 `dsh --version` |
 
 ---
@@ -96,7 +97,7 @@ dsh plugin --profile desktop remove @kyle123740/dsh-message-recall
 </details>
 
 <details>
-<summary><b>2. 为什么我鼠标放上去看不到按钮？</b></summary>
+<summary><b>2. 为什么消息下面看不到按钮？</b></summary>
 
 最常见有以下几种原因：
 1. **AI 正在回复或执行工具**：任务运行期间为了防止上下文损坏，按钮会自动隐藏，等它停止或点「停止」后就会重新出现；
@@ -118,7 +119,7 @@ dsh plugin --profile desktop remove @kyle123740/dsh-message-recall
 <summary><b>4. 如果我只想撤回我自己的提问，不想删 AI 回复怎么办？</b></summary>
 
 有两种方式：
-- 如果不想改动配置：直接点你提问右上角的 **🗑 删除**（它只删那一条），再自己复制修改；
+- 如果不想改动配置：直接点你提问下方的 **🗑 删除**（它只删那一条），再自己复制修改；
 - 如果你习惯「撤回」只撤回自己发的话：在插件配置里把 `recallWithReply` 设为 `false` 即可（见下方配置）。
 
 </details>
@@ -158,15 +159,15 @@ dsh plugin --profile desktop remove @kyle123740/dsh-message-recall
 POST /dsh-message-recall
 Content-Type: application/json
 
-{ "sessionId": "session-…", "action": "recall" | "delete" | "deleteFrom" | "reroll", "seq": 42 }
-// 可选：用 "messageId" 替代 "seq"；action 为 "recall" 时可传可选布尔值 "includeReply"
+{ "sessionId": "session-…", "action": "recall" | "delete" | "deleteFrom" | "reroll" | "edit", "seq": 42 }
+// 可选：用 "messageId" 替代 "seq"；action 为 "recall" 时可传可选布尔值 "includeReply"；action 为 "edit" 时需传 "text"
 // 诊断与迁移：{ "sessionId": "session-…", "action": "inspect" | "migrate" }
 ```
 
 常见错误码：
 - `400 INVALID_REQUEST`：参数缺失、类型错误或 action 未知
 - `403 FORBIDDEN`：跨站来源请求被拦截
-- `409 SESSION_NOT_LIVE` / `TARGET_NOT_FOUND` / `NOT_DELETABLE` / `NOT_A_USER_MESSAGE` / `NOT_AN_ASSISTANT_MESSAGE` / `NO_USER_PROMPT` / `SPAN_NOT_CONTIGUOUS`
+- `409 SESSION_NOT_LIVE` / `TARGET_NOT_FOUND` / `NOT_DELETABLE` / `NOT_EDITABLE` / `NOT_A_USER_MESSAGE` / `NOT_AN_ASSISTANT_MESSAGE` / `NO_USER_PROMPT` / `SPAN_NOT_CONTIGUOUS`
 - `423 AGENT_BUSY`：当前会话 Agent 正在运行
 
 ### 3. 本地开发与自动化测试

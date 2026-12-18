@@ -1,7 +1,7 @@
 {
   "name": "@kyle123740/dsh-message-recall",
-  "version": "0.3.1",
-  "description": "在 DeepSeek Harness 会话中对每条消息提供撤回（连同 AI 回复一起撤并回填输入框）/ 重roll / 删除 / 删此后，模型上下文与界面同步真删且重启不复活。Per-message recall (with linked reply removal), reroll, delete & trim for DeepSeek Harness.",
+  "version": "0.3.2",
+  "description": "在 DeepSeek Harness 会话中对每条消息提供编辑（就地修改提问与 AI 回复）/ 撤回（连同 AI 回复一起撤并回填输入框）/ 重roll / 删除 / 删此后，模型上下文与界面同步持久化且重启不丢失。Per-message in-place edit, recall (with linked reply removal), reroll, delete & trim for DeepSeek Harness.",
   "type": "module",
   "license": "MIT",
   "main": "./lib/main.js",
@@ -22,9 +22,11 @@
     "dsh",
     "dsh-plugin",
     "message",
+    "edit",
     "recall",
     "reroll",
     "delete",
+    "编辑",
     "撤回",
     "重roll",
     "删除"
